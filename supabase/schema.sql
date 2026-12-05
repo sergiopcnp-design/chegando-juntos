@@ -1,0 +1,290 @@
+-- =====================================================================
+-- Chegando Juntos - Busca Ativa Escolar
+-- Banco de dados (Supabase / PostgreSQL)
+--
+-- Como usar: no painel do Supabase, abra "SQL Editor", cole este arquivo
+-- inteiro, troque o e-mail na seção 9 pelo seu e clique em "Run".
+-- Pode ser executado de novo sem apagar dados.
+-- =====================================================================
+
+create extension if not exists pgcrypto;
+
+-- ---------------------------------------------------------------------
+-- 1. Escolas
+-- ---------------------------------------------------------------------
+create table if not exists public.escolas (
+  id               uuid primary key default gen_random_uuid(),
+  nome             text not null,
+  cabecalho        text,
+  bairro           text,
+  cep              text,
+  telefone         text,
+  email            text,
+  diretor          text,
+  conselho_padrao  text,
+  logo_path        text,
+  criado_em        timestamptz not null default now(),
+  atualizado_em    timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------------
+-- 2. Convites (lista de e-mails autorizados a criar conta)
+-- ---------------------------------------------------------------------
+create table if not exists public.convites (
+  email       text primary key check (email = lower(email)),
+  escola_id   uuid not null references public.escolas(id) on delete cascade,
+  papel       text not null default 'operador' check (papel in ('admin', 'operador')),
+  nome        text,
+  criado_em   timestamptz not null default now(),
+  criado_por  uuid references auth.users(id) on delete set null
+);
+
+-- ---------------------------------------------------------------------
+-- 3. Perfis (quem pode usar o app e em qual escola)
+-- ---------------------------------------------------------------------
+create table if not exists public.perfis (
+  id         uuid primary key references auth.users(id) on delete cascade,
+  escola_id  uuid not null references public.escolas(id) on delete cascade,
+  email      text not null,
+  nome       text,
+  papel      text not null default 'operador' check (papel in ('admin', 'operador')),
+  ativo      boolean not null default true,
+  criado_em  timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------------
+-- 4. Estudantes
+-- ---------------------------------------------------------------------
+create table if not exists public.estudantes (
+  id               uuid primary key default gen_random_uuid(),
+  escola_id        uuid not null references public.escolas(id) on delete cascade,
+  ra               text not null,
+  dig_ra           text,
+  nome             text not null,
+  serie            text,
+  responsavel      text,
+  telefone         text,
+  data_nascimento  date,
+  pai              text,
+  mae              text,
+  endereco         text,
+  bairro           text,
+  cep              text,
+  ativo            boolean not null default true,
+  criado_em        timestamptz not null default now(),
+  atualizado_em    timestamptz not null default now(),
+  unique (escola_id, ra)
+);
+create index if not exists estudantes_nome_idx on public.estudantes (escola_id, nome);
+
+-- ---------------------------------------------------------------------
+-- 5. Ocorrências (registro diário) - usada na etapa 3
+-- ---------------------------------------------------------------------
+create table if not exists public.ocorrencias (
+  id             uuid primary key default gen_random_uuid(),
+  escola_id      uuid not null references public.escolas(id) on delete cascade,
+  estudante_id   uuid not null references public.estudantes(id) on delete cascade,
+  tipo           text not null check (tipo in (
+                   'Entrada Atrasada', 'Saída Antecipada', 'Contato Inicial',
+                   '1ª Notificação', '2ª Notificação')),
+  observacao     text,
+  ocorrido_em    timestamptz not null default now(),
+  registrado_por uuid references auth.users(id) on delete set null,
+  criado_em      timestamptz not null default now()
+);
+create index if not exists ocorrencias_estudante_idx on public.ocorrencias (estudante_id, ocorrido_em desc);
+create index if not exists ocorrencias_escola_idx on public.ocorrencias (escola_id, ocorrido_em desc);
+
+-- ---------------------------------------------------------------------
+-- 6. Ofícios ao Conselho Tutelar - usada na etapa 4
+-- ---------------------------------------------------------------------
+create table if not exists public.oficios (
+  id            uuid primary key default gen_random_uuid(),
+  escola_id     uuid not null references public.escolas(id) on delete cascade,
+  estudante_id  uuid not null references public.estudantes(id) on delete cascade,
+  ano           int  not null,
+  numero        int  not null,
+  conselho      text,
+  dados         jsonb not null default '{}'::jsonb,  -- faltas, providências, diagnóstico etc.
+  emitido_por   uuid references auth.users(id) on delete set null,
+  emitido_em    timestamptz not null default now(),
+  unique (escola_id, ano, numero)
+);
+
+create table if not exists public.oficio_sequencia (
+  escola_id  uuid not null references public.escolas(id) on delete cascade,
+  ano        int  not null,
+  ultimo     int  not null default 0,
+  primary key (escola_id, ano)
+);
+
+-- ---------------------------------------------------------------------
+-- 7. Funções auxiliares
+-- ---------------------------------------------------------------------
+
+-- Escola do usuário logado (null se não autorizado ou inativo)
+create or replace function public.minha_escola()
+returns uuid language sql stable security definer set search_path = public as $$
+  select escola_id from public.perfis where id = auth.uid() and ativo
+$$;
+
+create or replace function public.sou_admin()
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select papel = 'admin' from public.perfis where id = auth.uid() and ativo), false)
+$$;
+
+-- Bloqueia criação de conta para e-mails que não foram convidados
+create or replace function public.verificar_convite()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from public.convites where email = lower(new.email)) then
+    raise exception 'Este e-mail não foi autorizado. Peça um convite ao administrador.';
+  end if;
+  return new;
+end $$;
+
+-- Cria o perfil assim que a conta convidada é criada
+create or replace function public.criar_perfil()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare c public.convites;
+begin
+  select * into c from public.convites where email = lower(new.email);
+  if found then
+    insert into public.perfis (id, escola_id, email, nome, papel)
+    values (new.id, c.escola_id, lower(new.email), c.nome, c.papel)
+    on conflict (id) do nothing;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists antes_criar_usuario on auth.users;
+create trigger antes_criar_usuario before insert on auth.users
+  for each row execute function public.verificar_convite();
+
+drop trigger if exists depois_criar_usuario on auth.users;
+create trigger depois_criar_usuario after insert on auth.users
+  for each row execute function public.criar_perfil();
+
+-- Atualiza "atualizado_em"
+create or replace function public.tocar_atualizado_em()
+returns trigger language plpgsql as $$
+begin new.atualizado_em = now(); return new; end $$;
+
+drop trigger if exists estudantes_atualizado on public.estudantes;
+create trigger estudantes_atualizado before update on public.estudantes
+  for each row execute function public.tocar_atualizado_em();
+drop trigger if exists escolas_atualizado on public.escolas;
+create trigger escolas_atualizado before update on public.escolas
+  for each row execute function public.tocar_atualizado_em();
+
+-- Próximo número de ofício (sem repetição, mesmo com dois aparelhos ao mesmo tempo)
+create or replace function public.proximo_numero_oficio(p_ano int default extract(year from now())::int)
+returns int language plpgsql security definer set search_path = public as $$
+declare v_escola uuid := public.minha_escola(); v_num int;
+begin
+  if v_escola is null then raise exception 'Acesso negado'; end if;
+  insert into public.oficio_sequencia (escola_id, ano, ultimo) values (v_escola, p_ano, 1)
+  on conflict (escola_id, ano) do update set ultimo = oficio_sequencia.ultimo + 1
+  returning ultimo into v_num;
+  return v_num;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 8. Regras de acesso (Row Level Security)
+--    Cada pessoa só enxerga e altera os dados da própria escola.
+-- ---------------------------------------------------------------------
+alter table public.escolas          enable row level security;
+alter table public.convites         enable row level security;
+alter table public.perfis           enable row level security;
+alter table public.estudantes       enable row level security;
+alter table public.ocorrencias      enable row level security;
+alter table public.oficios          enable row level security;
+alter table public.oficio_sequencia enable row level security;
+
+drop policy if exists escolas_ler on public.escolas;
+create policy escolas_ler on public.escolas for select to authenticated
+  using (id = public.minha_escola());
+drop policy if exists escolas_editar on public.escolas;
+create policy escolas_editar on public.escolas for update to authenticated
+  using (id = public.minha_escola() and public.sou_admin())
+  with check (id = public.minha_escola());
+
+drop policy if exists convites_admin on public.convites;
+create policy convites_admin on public.convites for all to authenticated
+  using (escola_id = public.minha_escola() and public.sou_admin())
+  with check (escola_id = public.minha_escola() and public.sou_admin());
+
+drop policy if exists perfis_ler on public.perfis;
+create policy perfis_ler on public.perfis for select to authenticated
+  using (id = auth.uid() or (escola_id = public.minha_escola() and public.sou_admin()));
+drop policy if exists perfis_admin on public.perfis;
+create policy perfis_admin on public.perfis for update to authenticated
+  using (escola_id = public.minha_escola() and public.sou_admin() and id <> auth.uid())
+  with check (escola_id = public.minha_escola());
+
+drop policy if exists estudantes_ler on public.estudantes;
+create policy estudantes_ler on public.estudantes for select to authenticated
+  using (escola_id = public.minha_escola());
+drop policy if exists estudantes_inserir on public.estudantes;
+create policy estudantes_inserir on public.estudantes for insert to authenticated
+  with check (escola_id = public.minha_escola());
+drop policy if exists estudantes_editar on public.estudantes;
+create policy estudantes_editar on public.estudantes for update to authenticated
+  using (escola_id = public.minha_escola())
+  with check (escola_id = public.minha_escola());
+
+drop policy if exists ocorrencias_ler on public.ocorrencias;
+create policy ocorrencias_ler on public.ocorrencias for select to authenticated
+  using (escola_id = public.minha_escola());
+drop policy if exists ocorrencias_inserir on public.ocorrencias;
+create policy ocorrencias_inserir on public.ocorrencias for insert to authenticated
+  with check (escola_id = public.minha_escola() and registrado_por = auth.uid());
+drop policy if exists ocorrencias_apagar on public.ocorrencias;
+create policy ocorrencias_apagar on public.ocorrencias for delete to authenticated
+  using (escola_id = public.minha_escola() and public.sou_admin());
+
+drop policy if exists oficios_ler on public.oficios;
+create policy oficios_ler on public.oficios for select to authenticated
+  using (escola_id = public.minha_escola());
+drop policy if exists oficios_inserir on public.oficios;
+create policy oficios_inserir on public.oficios for insert to authenticated
+  with check (escola_id = public.minha_escola() and emitido_por = auth.uid());
+-- oficio_sequencia: sem políticas = só a função proximo_numero_oficio mexe nela.
+
+-- ---------------------------------------------------------------------
+-- 9. Armazenamento do brasão/logo da escola
+-- ---------------------------------------------------------------------
+insert into storage.buckets (id, name, public)
+values ('logos', 'logos', false)
+on conflict (id) do nothing;
+
+drop policy if exists logos_ler on storage.objects;
+create policy logos_ler on storage.objects for select to authenticated
+  using (bucket_id = 'logos' and (storage.foldername(name))[1] = public.minha_escola()::text);
+drop policy if exists logos_gravar on storage.objects;
+create policy logos_gravar on storage.objects for insert to authenticated
+  with check (bucket_id = 'logos' and public.sou_admin()
+              and (storage.foldername(name))[1] = public.minha_escola()::text);
+drop policy if exists logos_trocar on storage.objects;
+create policy logos_trocar on storage.objects for update to authenticated
+  using (bucket_id = 'logos' and public.sou_admin()
+         and (storage.foldername(name))[1] = public.minha_escola()::text);
+
+-- ---------------------------------------------------------------------
+-- 10. Configuração inicial: a escola e o primeiro administrador
+--     TROQUE o e-mail abaixo pelo seu antes de executar.
+-- ---------------------------------------------------------------------
+do $$
+declare v_escola uuid;
+begin
+  select id into v_escola from public.escolas order by criado_em limit 1;
+  if v_escola is null then
+    insert into public.escolas (nome, conselho_padrao)
+    values ('Escola Alexandre', 'Conselho Tutelar de Itapecerica da Serra - Centro')
+    returning id into v_escola;
+  end if;
+
+  insert into public.convites (email, escola_id, papel, nome)
+  values (lower('SEU_EMAIL_AQUI@exemplo.com'), v_escola, 'admin', 'Administrador')
+  on conflict (email) do update set papel = 'admin';
+end $$;
