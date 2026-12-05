@@ -216,8 +216,8 @@ export async function gerarWord(d) {
 // por isso a pessoa toca no botão.
 export function baixar(blob, nome) {
   const url = URL.createObjectURL(blob);
-  const tipo = nome.endsWith('.pdf') ? 'application/pdf'
-    : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const tipo = blob.type || (nome.endsWith('.pdf') ? 'application/pdf'
+    : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
   const arquivo = new File([blob], nome, { type: tipo });
   const podeCompartilhar = !!(navigator.canShare && navigator.canShare({ files: [arquivo] }));
 

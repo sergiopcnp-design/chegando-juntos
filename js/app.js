@@ -84,6 +84,7 @@ const rotas = {
   'novo-aluno': () => telaEditarAluno(),
   oficios: telaOficios,
   'oficio-novo': telaOficioNovo,
+  backup: telaBackup,
 };
 
 async function rotear() {
@@ -186,7 +187,8 @@ async function telaInicio() {
       <a href="#oficios"><span class="ic">📝</span><strong>Ofícios</strong><small>Conselho Tutelar</small></a>
       ${souAdmin() ? `
       <a href="#escola"><span class="ic">🏫</span><strong>Dados da escola</strong><small>Cabeçalho, logo, diretor</small></a>
-      <a href="#usuarios"><span class="ic">👥</span><strong>Usuários</strong><small>Quem pode acessar</small></a>` : ''}
+      <a href="#usuarios"><span class="ic">👥</span><strong>Usuários</strong><small>Quem pode acessar</small></a>
+      <a href="#backup"><span class="ic">💾</span><strong>Backup</strong><small>Baixar todos os dados</small></a>` : ''}
     </nav>`;
 }
 
@@ -720,6 +722,83 @@ async function telaOficioNovo(idAluno) {
       btn.disabled = false; btn.textContent = '💾 Emitir ofício e baixar PDF';
     }
   };
+}
+
+// ------------------------------------------------------------------ backup (só administrador)
+async function buscarTudo(tabela, colunas = '*', ordem = 'criado_em') {
+  const todos = [];
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await sb.from(tabela).select(colunas).order(ordem).range(de, de + 999);
+    if (error) throw error;
+    todos.push(...data);
+    if (data.length < 1000) return todos;
+  }
+}
+
+async function telaBackup() {
+  if (!souAdmin()) { location.hash = '#inicio'; return; }
+  telaCabecalho('Backup', true);
+  const ultimo = localStorage.getItem('cj_ultimo_backup');
+  $tela.innerHTML = `
+    <div class="cartao">
+      <h2>Cópia de segurança</h2>
+      <p>Baixa todos os dados da escola: estudantes, ocorrências, ofícios, dados da escola e usuários.</p>
+      <p class="suave" style="margin-top:8px">Recomendado: uma vez por semana, guardando o arquivo num lugar seguro (pendrive ou drive da escola).
+        O arquivo tem dados pessoais de alunos, então não compartilhe.</p>
+      <p class="suave" style="margin-top:8px">${ultimo ? 'Último backup neste aparelho: ' + new Date(ultimo).toLocaleString('pt-BR') : 'Nenhum backup feito neste aparelho ainda.'}</p>
+      <button class="botao" id="bkExcel">📊 Baixar backup em Excel (.xlsx)</button>
+      <button class="botao secundario" id="bkJson">🗂️ Baixar backup completo (.json)</button>
+      <p class="suave" style="margin-top:8px">O Excel é para consultar e imprimir. O JSON guarda tudo exatamente como está no banco, para restaurar se for preciso.</p>
+    </div>`;
+
+  const coletar = async () => {
+    const [estudantes, ocorrencias, oficios, perfis, convites] = await Promise.all([
+      buscarTudo('estudantes'), buscarTudo('ocorrencias'), buscarTudo('oficios', '*', 'emitido_em'),
+      buscarTudo('perfis'), buscarTudo('convites'),
+    ]);
+    return { gerado_em: new Date().toISOString(), versao: 1, escola: estado.escola, estudantes, ocorrencias, oficios, perfis, convites };
+  };
+  const hoje = () => agoraLocal().slice(0, 10);
+  const executar = (botao, fn) => async () => {
+    const txt = botao.textContent; botao.disabled = true; botao.textContent = 'Preparando…';
+    try {
+      await fn();
+      localStorage.setItem('cj_ultimo_backup', new Date().toISOString());
+    } catch (e) { aviso(traduzErro(e), true); } finally { botao.disabled = false; botao.textContent = txt; }
+  };
+
+  $('#bkJson').onclick = executar($('#bkJson'), async () => {
+    const dados = await coletar();
+    baixar(new Blob([JSON.stringify(dados, null, 1)], { type: 'application/json' }), `Backup_ChegandoJuntos_${hoje()}.json`);
+  });
+
+  $('#bkExcel').onclick = executar($('#bkExcel'), async () => {
+    const d = await coletar();
+    const porId = Object.fromEntries(d.estudantes.map((e) => [e.id, e]));
+    const usuario = Object.fromEntries(d.perfis.map((p) => [p.id, p.nome || p.email]));
+    const wb = XLSX.utils.book_new();
+    const aba = (nome, linhas) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(linhas.length ? linhas : [{ '(vazio)': '' }]), nome);
+    aba('Estudantes', d.estudantes.map((e) => ({
+      Aluno: e.nome, RA: e.ra, 'Dig RA': e.dig_ra, Serie: e.serie, Responsavel: e.responsavel, Telefone: e.telefone,
+      'Data Nascimento': dataBR(e.data_nascimento), Pai: e.pai, Mae: e.mae, Endereco: e.endereco, Bairro: e.bairro, CEP: e.cep,
+      Ativo: e.ativo ? 'Sim' : 'Não',
+    })));
+    aba('Ocorrências', d.ocorrencias.map((o) => ({
+      'Data/Hora': dataHora(o.ocorrido_em), Aluno: porId[o.estudante_id]?.nome, RA: porId[o.estudante_id]?.ra,
+      Serie: porId[o.estudante_id]?.serie, Tipo: o.tipo, Observacao: o.observacao, 'Registrado por': usuario[o.registrado_por] || '',
+    })));
+    aba('Ofícios', d.oficios.map((o) => ({
+      Numero: numeroOficio(o), 'Emitido em': dataHora(o.emitido_em), Aluno: o.dados?.aluno?.nome, RA: o.dados?.aluno?.ra,
+      Conselho: o.conselho, Faltas: o.dados?.f?.quantidadeFaltas, 'Datas das faltas': o.dados?.f?.datasFaltas,
+      'Situação sociofamiliar': o.dados?.f?.situacaoFamiliar, Encaminhamentos: o.dados?.f?.encaminhamentos,
+      'Emitido por': usuario[o.emitido_por] || '',
+    })));
+    const e = d.escola;
+    aba('Escola', [{ Nome: e.nome, Cabecalho: e.cabecalho, Bairro: e.bairro, CEP: e.cep, Telefone: e.telefone, Email: e.email, Diretor: e.diretor, 'Conselho padrão': e.conselho_padrao }]);
+    aba('Usuários', d.perfis.map((p) => ({ Nome: p.nome, Email: p.email, Papel: p.papel, Ativo: p.ativo ? 'Sim' : 'Não' })));
+    const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+    baixar(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Backup_ChegandoJuntos_${hoje()}.xlsx`);
+  });
 }
 
 // ------------------------------------------------------------------ importar
