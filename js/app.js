@@ -1,7 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import * as XLSX from 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
-import { lerLinhas } from './importacao.js';
+import { lerLinhas, prepararGravacao, normalizarRA } from './importacao.js';
 import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS } from './documentos.js';
 import { TIPOS, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia } from './ocorrencias.js';
 
@@ -33,6 +33,12 @@ function traduzErro(e) {
   if (/Email not confirmed/i.test(m)) return 'Confirme seu e-mail pelo link que enviamos antes de entrar.';
   if (/Failed to fetch|NetworkError/i.test(m)) return 'Sem conexão com a internet.';
   return m;
+}
+
+// Tira caracteres que atrapalham a busca; RA digitado com zeros à esquerda vira o RA salvo
+function limparBusca(v) {
+  const t = String(v || '').trim().replace(/[%,()]/g, ' ');
+  return /^\d+$/.test(t) ? normalizarRA(t) : t;
 }
 
 function dataBR(iso) {
@@ -203,7 +209,7 @@ async function telaAlunos() {
     <a class="botao" href="#novo-aluno" style="margin:-4px 0 14px">➕ Cadastrar estudante</a>
     <div class="cartao"><ul class="lista" id="lista"><li class="suave">Carregando…</li></ul></div>`;
   const listar = async () => {
-    const termo = $('#busca').value.trim().replace(/[%,()]/g, ' ');
+    const termo = limparBusca($('#busca').value);
     let q = sb.from('estudantes').select('id,nome,ra,dig_ra,serie,ativo').order('nome').limit(100);
     if (!$('#inativos').checked) q = q.eq('ativo', true);
     if (termo) q = q.or(`nome.ilike.%${termo}%,ra.ilike.%${termo}%,serie.ilike.%${termo}%`);
@@ -338,7 +344,7 @@ async function telaRegistro(idAluno) {
   $('#busca').oninput = () => {
     clearTimeout(t);
     t = setTimeout(async () => {
-      const termo = $('#busca').value.trim().replace(/[%,()]/g, ' ');
+      const termo = limparBusca($('#busca').value);
       if (termo.length < 2) { $('#sugestoes').innerHTML = ''; return; }
       const { data, error } = await sb.from('estudantes').select('id,nome,ra,dig_ra,serie,telefone,responsavel')
         .eq('ativo', true).or(`nome.ilike.%${termo}%,ra.ilike.%${termo}%`).order('nome').limit(8);
@@ -498,7 +504,7 @@ async function telaEditarAluno(id) {
     try {
       const dados = {};
       ['nome', 'dig_ra', 'serie', 'responsavel', 'telefone', 'mae', 'pai', 'endereco', 'bairro', 'cep'].forEach((k) => { dados[k] = $('#' + k).value.trim(); });
-      dados.ra = $('#ra').value.replace(/\D/g, '');
+      dados.ra = normalizarRA($('#ra').value);
       dados.data_nascimento = $('#data_nascimento').value || null;
       if (!dados.ra) throw new Error('Informe o RA (só números).');
       if (!novo) dados.ativo = $('#ativo').checked;
@@ -674,7 +680,7 @@ async function telaOficioNovo(idAluno) {
   $('#busca').oninput = () => {
     clearTimeout(t);
     t = setTimeout(async () => {
-      const termo = $('#busca').value.trim().replace(/[%,()]/g, ' ');
+      const termo = limparBusca($('#busca').value);
       if (termo.length < 2) { $('#sugestoes').innerHTML = ''; return; }
       const { data } = await sb.from('estudantes').select('*').or(`nome.ilike.%${termo}%,ra.ilike.%${termo}%`).order('nome').limit(8);
       $('#sugestoes').innerHTML = (data || []).map((a, i) => `<li><button type="button" class="item" data-i="${i}"><div class="nome">${esc(a.nome)}</div>
@@ -802,34 +808,58 @@ async function telaBackup() {
 }
 
 // ------------------------------------------------------------------ importar
+// Lê CSV como texto (aceita UTF-8 e o padrão do Excel/Windows) e Excel como planilha
+async function lerArquivoPlanilha(arq) {
+  const buf = await arq.arrayBuffer();
+  if (/\.csv$|\.txt$/i.test(arq.name) || arq.type === 'text/csv') {
+    let texto;
+    try { texto = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+    catch (_) { texto = new TextDecoder('windows-1252').decode(buf); }
+    texto = texto.replace(/^﻿/, '');
+    const sep = (texto.split('\n').slice(0, 5).join('').match(/;/g) || []).length ? ';' : ',';
+    const wb = XLSX.read(texto, { type: 'string', raw: true, FS: sep });
+    return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+  }
+  const wb = XLSX.read(buf, { type: 'array', cellDates: true });
+  return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+}
+
 async function telaImportar() {
   telaCabecalho('Importar planilha', true);
   $tela.innerHTML = `
     <div class="cartao">
       <h2>Planilha de estudantes</h2>
-      <p class="suave">Colunas: Aluno, RA, Dig RA, Série, Responsável, Telefone, Data Nascimento, Pai, Mãe, Endereço, Bairro, CEP.
-      Alunos já cadastrados são atualizados pelo RA. Ninguém é apagado.</p>
-      <label>Arquivo (.xlsx, .xls ou .csv)<input type="file" id="arquivo" accept=".xlsx,.xls,.csv"></label>
+      <p class="suave">Aceita a <b>Lista de Alunos por turma</b> do sistema da escola (CSV) e a planilha modelo
+      (Aluno, RA, Dig RA, Série, Responsável, Telefone, Data Nascimento, Pai, Mãe, Endereço, Bairro, CEP).</p>
+      <p class="suave" style="margin-top:6px">Alunos já cadastrados são atualizados pelo RA. Só os campos que vierem preenchidos no arquivo são atualizados:
+      telefone, endereço e outros dados digitados no app não são apagados. Ninguém é excluído.</p>
+      <label>Série / turma desta lista<input id="serieLista" placeholder="Ex.: 6°A (use quando o arquivo não traz a série)" autocomplete="off"></label>
+      <label>Arquivo (.csv, .xlsx ou .xls)<input type="file" id="arquivo" accept=".xlsx,.xls,.csv"></label>
     </div>
     <div id="previa"></div>`;
+  let linhas = null;
+  const processar = async () => {
+    if (!linhas) return;
+    const { alunos, erros, semSerie } = lerLinhas(linhas, { serie: $('#serieLista').value });
+    await mostrarPrevia(alunos, erros, semSerie);
+  };
   $('#arquivo').onchange = async (ev) => {
     const arq = ev.target.files[0];
     if (!arq) return;
     $('#previa').innerHTML = '<p class="carregando">Lendo a planilha…</p>';
     try {
-      const buf = await arq.arrayBuffer();
-      const wb = XLSX.read(buf, { type: 'array', cellDates: true });
-      const linhas = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
-      const { alunos, erros } = lerLinhas(linhas);
-      await mostrarPrevia(alunos, erros);
+      linhas = await lerArquivoPlanilha(arq);
+      await processar();
     } catch (e) {
       $('#previa').innerHTML = '';
       aviso('Não consegui ler o arquivo: ' + traduzErro(e), true);
     }
   };
+  let t;
+  $('#serieLista').oninput = () => { clearTimeout(t); t = setTimeout(processar, 400); };
 }
 
-async function mostrarPrevia(alunos, erros) {
+async function mostrarPrevia(alunos, erros, semSerie = false) {
   const existentes = new Set();
   for (let i = 0; i < alunos.length; i += 300) {
     const ras = alunos.slice(i, i + 300).map((a) => a.ra);
@@ -847,6 +877,7 @@ async function mostrarPrevia(alunos, erros) {
         <div><strong>${atualizados}</strong><span>atualizados</span></div>
         <div><strong>${erros.length}</strong><span>avisos</span></div>
       </div>
+      ${semSerie && alunos.length ? '<p class="suave" style="color:var(--vermelho);margin:6px 0">⚠️ O arquivo não traz a série. Preencha "Série / turma desta lista" acima antes de gravar.</p>' : ''}
       ${erros.length ? `<details><summary class="suave">Ver avisos</summary><ul class="lista">
         ${erros.map((e) => `<li class="detalhe">Linha ${e.linha}: ${esc(e.motivo)}</li>`).join('')}</ul></details>` : ''}
       ${alunos.length ? `<ul class="lista">${alunos.slice(0, 5).map((a) => `<li><div class="nome">${esc(a.nome)}</div>
@@ -858,11 +889,15 @@ async function mostrarPrevia(alunos, erros) {
     const btn = ev.target; btn.disabled = true;
     try {
       const escola_id = estado.perfil.escola_id;
-      for (let i = 0; i < alunos.length; i += 500) {
-        btn.textContent = `Gravando… ${Math.min(i + 500, alunos.length)}/${alunos.length}`;
-        const lote = alunos.slice(i, i + 500).map((a) => ({ ...a, escola_id, ativo: true }));
-        const { error } = await sb.from('estudantes').upsert(lote, { onConflict: 'escola_id,ra' });
-        if (error) throw error;
+      let feitos = 0;
+      for (const grupo of prepararGravacao(alunos, existentes, escola_id)) {
+        for (let i = 0; i < grupo.length; i += 500) {
+          const lote = grupo.slice(i, i + 500);
+          const { error } = await sb.from('estudantes').upsert(lote, { onConflict: 'escola_id,ra' });
+          if (error) throw error;
+          feitos += lote.length;
+          btn.textContent = `Gravando… ${feitos}/${alunos.length}`;
+        }
       }
       aviso(`Pronto! ${novos} novos e ${atualizados} atualizados.`);
       location.hash = '#alunos';

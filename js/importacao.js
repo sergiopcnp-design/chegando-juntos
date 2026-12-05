@@ -1,6 +1,8 @@
 // Leitura da planilha de estudantes.
-// Função pura: recebe as linhas (array de arrays, 1ª linha = cabeçalho) e devolve
-// os alunos prontos para gravar, mais a lista de problemas encontrados.
+// Função pura: recebe as linhas (array de arrays) e devolve os alunos prontos para gravar,
+// mais a lista de problemas encontrados. Aceita a planilha modelo e a "Lista de Alunos"
+// por turma exportada pelo sistema da escola (com títulos antes do cabeçalho).
+// Campos vazios no arquivo NÃO entram no resultado, para não apagar o que foi preenchido no app.
 
 const COLUNAS = [
   // campo no banco, nomes aceitos no cabeçalho (sem acento, minúsculo)
@@ -11,8 +13,8 @@ const COLUNAS = [
   ['responsavel', ['responsavel', 'nome do responsavel', 'responsavel legal']],
   ['telefone', ['telefone', 'celular', 'whatsapp', 'fone']],
   ['data_nascimento', ['data nascimento', 'data de nascimento', 'nascimento', 'dt nascimento']],
-  ['pai', ['pai', 'nome do pai']],
-  ['mae', ['mae', 'nome da mae']],
+  ['pai', ['pai', 'nome do pai', 'filiacao 2', 'filiacao2']],
+  ['mae', ['mae', 'nome da mae', 'filiacao 1', 'filiacao1', 'filiacao']],
   ['endereco', ['endereco', 'endereco residencial', 'rua']],
   ['bairro', ['bairro']],
   ['cep', ['cep']],
@@ -72,25 +74,43 @@ export function mapearCabecalho(cabecalho) {
   return mapa;
 }
 
-export function lerLinhas(linhas) {
+// RA só com números e sem zeros à esquerda (o sistema exporta "000115578086")
+export function normalizarRA(v) {
+  return String(v ?? '').replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+}
+
+// Procura a linha de cabeçalho nas primeiras linhas (o sistema põe títulos antes dela)
+function acharCabecalho(linhas) {
+  for (let i = 0; i < Math.min(linhas.length, 15); i++) {
+    const nomes = (linhas[i] || []).map(normalizar);
+    let n = 0;
+    for (const [, aceitos] of COLUNAS) if (nomes.some((x) => aceitos.includes(x))) n++;
+    if (n >= 2) return i;
+  }
+  return 0;
+}
+
+export function lerLinhas(linhas, opcoes = {}) {
   const alunos = [];
   const erros = [];
-  if (!linhas || linhas.length < 2) {
+  const seriePadrao = texto(opcoes.serie);
+  const iCab = linhas?.length ? acharCabecalho(linhas) : 0;
+  if (!linhas || linhas.length < iCab + 2) {
     return { alunos, erros: [{ linha: 1, motivo: 'A planilha está vazia ou só tem o cabeçalho.' }] };
   }
-  const mapa = mapearCabecalho(linhas[0]);
+  const mapa = mapearCabecalho(linhas[iCab]);
   if (mapa.nome === undefined || mapa.ra === undefined) {
-    return { alunos, erros: [{ linha: 1, motivo: 'Não encontrei as colunas "Aluno" e "RA".' }] };
+    return { alunos, erros: [{ linha: iCab + 1, motivo: 'Não encontrei as colunas "Aluno" e "RA".' }] };
   }
   const vistos = new Map();
 
-  linhas.slice(1).forEach((linha, idx) => {
-    const numLinha = idx + 2; // número da linha como aparece no Excel
+  linhas.slice(iCab + 1).forEach((linha, idx) => {
+    const numLinha = iCab + idx + 2; // número da linha como aparece no Excel
     if (!linha || linha.every((c) => texto(c) === '')) return;
     const pega = (campo) => (mapa[campo] === undefined ? '' : linha[mapa[campo]]);
 
     const nome = texto(pega('nome'));
-    const ra = texto(pega('ra')).replace(/\D/g, '');
+    const ra = normalizarRA(pega('ra'));
     if (!nome) { erros.push({ linha: numLinha, motivo: 'Sem nome do aluno.' }); return; }
     if (!ra) { erros.push({ linha: numLinha, motivo: `"${nome}" está sem RA.` }); return; }
     if (vistos.has(ra)) {
@@ -100,27 +120,36 @@ export function lerLinhas(linhas) {
     }
     vistos.set(ra, numLinha);
 
+    const aluno = { nome, ra };
+    for (const campo of ['dig_ra', 'serie', 'responsavel', 'telefone', 'pai', 'mae', 'endereco', 'bairro', 'cep']) {
+      const v = texto(pega(campo));
+      if (v) aluno[campo] = v;
+    }
+    if (!aluno.serie && seriePadrao) aluno.serie = seriePadrao;
+
     const dataBruta = pega('data_nascimento');
     const data = converterData(dataBruta);
-    if (texto(dataBruta) && !data) {
-      erros.push({ linha: numLinha, motivo: `Data de nascimento de "${nome}" não reconhecida (${texto(dataBruta)}).` });
-    }
+    if (data) aluno.data_nascimento = data;
+    else if (texto(dataBruta)) erros.push({ linha: numLinha, motivo: `Data de nascimento de "${nome}" não reconhecida (${texto(dataBruta)}).` });
 
-    alunos.push({
-      nome,
-      ra,
-      dig_ra: texto(pega('dig_ra')),
-      serie: texto(pega('serie')),
-      responsavel: texto(pega('responsavel')),
-      telefone: texto(pega('telefone')),
-      data_nascimento: data,
-      pai: texto(pega('pai')),
-      mae: texto(pega('mae')),
-      endereco: texto(pega('endereco')),
-      bairro: texto(pega('bairro')),
-      cep: texto(pega('cep')),
-    });
+    alunos.push(aluno);
   });
 
-  return { alunos, erros };
+  const temSerie = alunos.some((a) => a.serie);
+  return { alunos, erros, semSerie: !temSerie };
+}
+
+// Separa em lotes com as mesmas colunas, para que a gravação só altere
+// os campos que vieram preenchidos no arquivo.
+// Para alunos novos, usa a mãe/filiação como responsável quando o arquivo não traz responsável.
+export function prepararGravacao(alunos, rasExistentes, escola_id) {
+  const grupos = new Map();
+  for (const a of alunos) {
+    const linha = { ...a, escola_id, ativo: true };
+    if (!rasExistentes.has(a.ra) && !linha.responsavel && linha.mae) linha.responsavel = linha.mae;
+    const chave = Object.keys(linha).sort().join(',');
+    if (!grupos.has(chave)) grupos.set(chave, []);
+    grupos.get(chave).push(linha);
+  }
+  return [...grupos.values()];
 }
