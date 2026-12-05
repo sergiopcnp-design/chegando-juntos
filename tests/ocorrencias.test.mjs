@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import { linkWhats, mensagemWhats, contarPorTipo, agoraLocal } from '../js/ocorrencias.js';
+assert.equal(linkWhats('11 99999-9999', 'oi'), 'https://wa.me/5511999999999?text=oi');
+assert.equal(linkWhats('+55 (11) 3333-4444', 'a b'), 'https://wa.me/551133334444?text=a%20b');
+assert.equal(linkWhats('9999', 'x'), null);
+assert.equal(linkWhats('', 'x'), null);
+assert.match(mensagemWhats('Entrada Atrasada', 'Ana'), /\*Ana\* registrou entrada atrasada/);
+assert.match(mensagemWhats('1ª Notificação', 'Ana'), /Busca Ativa/);
+const c = contarPorTipo([{ tipo: 'Entrada Atrasada' }, { tipo: '2ª Notificação' }, { tipo: 'Contato Inicial' }]);
+assert.deepEqual(c.map((g) => g.total), [1, 0, 2]);
+assert.equal(agoraLocal(new Date(2026, 0, 5, 7, 3)), '2026-01-05T07:03');
+console.log('OK');

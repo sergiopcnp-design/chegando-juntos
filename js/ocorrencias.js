@@ -1,0 +1,42 @@
+// Regras das ocorrências (funções puras, testáveis fora do navegador)
+
+export const TIPOS = ['Entrada Atrasada', 'Saída Antecipada', 'Contato Inicial', '1ª Notificação', '2ª Notificação'];
+
+export const GRUPOS = [
+  { nome: 'Entradas atrasadas', cor: '#2b6cb0', tipos: ['Entrada Atrasada'] },
+  { nome: 'Saídas antecipadas', cor: '#dd6b20', tipos: ['Saída Antecipada'] },
+  { nome: 'Ações de busca ativa', cor: '#e53e3e', tipos: ['Contato Inicial', '1ª Notificação', '2ª Notificação'] },
+];
+
+export function contarPorTipo(ocorrencias) {
+  return GRUPOS.map((g) => ({ ...g, total: ocorrencias.filter((o) => g.tipos.includes(o.tipo)).length }));
+}
+
+// Mesmos textos da ferramenta antiga
+export function mensagemWhats(tipo, nomeAluno) {
+  if (tipo === 'Entrada Atrasada') {
+    return `Prezada família,\n\nInformamos que o(a) estudante *${nomeAluno}* registrou entrada atrasada na unidade escolar hoje.\n\nA assiduidade é fundamental para o sucesso pedagógico.\n\nAtenciosamente,\nEquipe de Gestão Escolar.`;
+  }
+  if (tipo === 'Saída Antecipada') {
+    return `Prezada família,\n\nInformamos que o(a) estudante *${nomeAluno}* retirou-se antecipadamente da escola na data de hoje.\n\nAtenciosamente,\nEquipe Escolar.`;
+  }
+  return `Prezada família,\n\nConstatamos oscilações na frequência escolar do(a) estudante *${nomeAluno}*. Solicitamos o comparecimento dos responsáveis à secretaria escolar para alinhamento das ações de Busca Ativa.\n\nAtenciosamente,\nDireção Escolar.`;
+}
+
+// Monta o link do WhatsApp; devolve null se o telefone não tiver DDD + número
+export function linkWhats(telefone, texto) {
+  let tel = String(telefone || '').replace(/\D/g, '');
+  if (tel.startsWith('55') && tel.length >= 12) tel = tel.slice(2);
+  if (tel.length < 10 || tel.length > 11) return null;
+  return `https://wa.me/55${tel}?text=${encodeURIComponent(texto)}`;
+}
+
+// Converte "AAAA-MM-DD" (data local) para início/fim do dia em ISO
+export function inicioDoDia(data) { return data ? new Date(data + 'T00:00:00').toISOString() : null; }
+export function fimDoDia(data) { return data ? new Date(data + 'T23:59:59.999').toISOString() : null; }
+
+// Valor para <input type="datetime-local"> com a hora local atual
+export function agoraLocal(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}

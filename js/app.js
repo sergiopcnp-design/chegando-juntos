@@ -2,6 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import * as XLSX from 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { lerLinhas } from './importacao.js';
+import { TIPOS, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia } from './ocorrencias.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -76,6 +77,8 @@ const rotas = {
   importar: telaImportar,
   escola: telaEscola,
   usuarios: telaUsuarios,
+  registro: telaRegistro,
+  historico: telaHistorico,
 };
 
 async function rotear() {
@@ -173,7 +176,8 @@ async function telaInicio() {
     <nav class="menu">
       <a href="#alunos"><span class="ic">🧑‍🎓</span><strong>Estudantes</strong><small>Buscar e ver a ficha</small></a>
       <a href="#importar"><span class="ic">📥</span><strong>Importar planilha</strong><small>Excel ou CSV</small></a>
-      <a class="desativado"><span class="ic">📋</span><strong>Registro diário</strong><small>Próxima etapa</small></a>
+      <a href="#registro"><span class="ic">📋</span><strong>Registro diário</strong><small>Atraso, saída, notificação</small></a>
+      <a href="#historico"><span class="ic">🔎</span><strong>Histórico</strong><small>Ocorrências e totais</small></a>
       <a class="desativado"><span class="ic">📝</span><strong>Ofícios</strong><small>Próxima etapa</small></a>
       ${souAdmin() ? `
       <a href="#escola"><span class="ic">🏫</span><strong>Dados da escola</strong><small>Cabeçalho, logo, diretor</small></a>
@@ -209,16 +213,31 @@ async function telaAlunos() {
 
 async function telaAluno(id) {
   telaCabecalho('Ficha do estudante', true);
-  const { data: a, error } = await sb.from('estudantes').select('*').eq('id', id).single();
-  if (error) throw error;
+  const [{ data: a, error }, { data: ocs, error: e2 }] = await Promise.all([
+    sb.from('estudantes').select('*').eq('id', id).single(),
+    sb.from('ocorrencias').select('id,tipo,observacao,ocorrido_em').eq('estudante_id', id).order('ocorrido_em', { ascending: false }),
+  ]);
+  if (error || e2) throw error || e2;
   const campo = (rotulo, valor) => `<dt>${rotulo}</dt><dd>${esc(valor) || '—'}</dd>`;
   const tel = (a.telefone || '').replace(/\D/g, '');
   $tela.innerHTML = `
     <div class="cartao">
       <h2>${esc(a.nome)}</h2>
+      <p class="suave">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || 'sem série')}</p>
+      <a class="botao" href="#registro/${a.id}">📋 Registrar ocorrência</a>
+      ${tel ? `<a class="botao secundario" href="tel:${tel}">📞 Ligar para o responsável</a>` : ''}
+    </div>
+    <div class="cartao">
+      <h2>Frequência</h2>
+      ${graficoBarras(contarPorTipo(ocs))}
+    </div>
+    <div class="cartao">
+      <h2>Linha do tempo (${ocs.length})</h2>
+      ${listaOcorrencias(ocs, false)}
+    </div>
+    <details class="cartao">
+      <summary><strong>Dados cadastrais</strong></summary>
       <dl class="ficha">
-        ${campo('RA', a.ra + (a.dig_ra ? '-' + a.dig_ra : ''))}
-        ${campo('Série', a.serie)}
         ${campo('Data de nascimento', dataBR(a.data_nascimento))}
         ${campo('Responsável', a.responsavel)}
         ${campo('Telefone', a.telefone)}
@@ -226,9 +245,171 @@ async function telaAluno(id) {
         ${campo('Pai', a.pai)}
         ${campo('Endereço', [a.endereco, a.bairro, a.cep && 'CEP ' + a.cep].filter(Boolean).join(' · '))}
       </dl>
-      ${tel ? `<a class="botao" href="tel:${tel}">📞 Ligar para o responsável</a>` : ''}
+      <p class="suave" style="margin-top:10px">Atualizado em ${new Date(a.atualizado_em).toLocaleString('pt-BR')}</p>
+    </details>`;
+  ligarApagar(() => telaAluno(id));
+}
+
+function graficoBarras(grupos) {
+  const max = Math.max(1, ...grupos.map((g) => g.total));
+  return `<div class="barras">${grupos.map((g) => `
+    <div class="barra-linha"><span class="barra-rotulo">${esc(g.nome)}</span>
+      <span class="barra-trilho"><span class="barra" style="width:${(g.total / max) * 100}%;background:${g.cor}"></span></span>
+      <strong class="barra-num">${g.total}</strong></div>`).join('')}</div>`;
+}
+
+function dataHora(iso) {
+  return new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function listaOcorrencias(ocs, comAluno) {
+  if (!ocs.length) return '<p class="suave">Nenhuma ocorrência registrada.</p>';
+  return `<ul class="lista">${ocs.map((o) => `<li>
+    <div class="linha"><span class="etiqueta ${o.tipo.includes('Notificação') || o.tipo === 'Contato Inicial' ? 'vermelha' : ''}">${esc(o.tipo)}</span>
+      <span class="detalhe">${dataHora(o.ocorrido_em)}</span></div>
+    ${comAluno && o.estudantes ? `<div class="nome" style="margin-top:6px"><a href="#aluno/${o.estudante_id}">${esc(o.estudantes.nome)}</a>
+      <span class="detalhe"> · ${esc(o.estudantes.serie || '')}</span></div>` : ''}
+    ${o.observacao ? `<div class="detalhe" style="margin-top:4px">${esc(o.observacao)}</div>` : ''}
+    ${souAdmin() ? `<button class="link" data-apagar="${o.id}" style="font-size:.8rem;padding:4px 0">Apagar</button>` : ''}
+  </li>`).join('')}</ul>`;
+}
+
+function ligarApagar(recarregar) {
+  $tela.querySelectorAll('[data-apagar]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm('Apagar esta ocorrência? Não dá para desfazer.')) return;
+      const { error } = await sb.from('ocorrencias').delete().eq('id', b.dataset.apagar);
+      if (error) return aviso(traduzErro(error), true);
+      aviso('Ocorrência apagada.');
+      recarregar();
+    };
+  });
+}
+
+// ------------------------------------------------------------------ registro diário
+async function telaRegistro(idAluno) {
+  telaCabecalho('Registro diário', true);
+  let aluno = null;
+  if (idAluno) {
+    const { data } = await sb.from('estudantes').select('id,nome,ra,dig_ra,serie,telefone,responsavel').eq('id', idAluno).maybeSingle();
+    aluno = data;
+  }
+  $tela.innerHTML = `
+    <div class="cartao" id="escolha">
+      <label>Estudante<input id="busca" type="search" placeholder="Digite nome ou RA" autocomplete="off"></label>
+      <ul class="lista" id="sugestoes"></ul>
+      <div id="escolhido"></div>
     </div>
-    <p class="suave">Atualizado em ${new Date(a.atualizado_em).toLocaleString('pt-BR')}</p>`;
+    <form class="cartao" id="form" hidden>
+      <label>Tipo de registro<select id="tipo">${TIPOS.map((t) => `<option>${esc(t)}</option>`).join('')}</select></label>
+      <label>Data e hora<input type="datetime-local" id="quando" value="${agoraLocal()}" required></label>
+      <label>Ações realizadas pela escola<textarea id="obs" rows="3" placeholder="Descreva o que aconteceu e o que foi feito"></textarea></label>
+      <button class="botao" type="submit">💾 Salvar registro</button>
+    </form>
+    <div id="depois"></div>`;
+
+  const escolher = (a) => {
+    aluno = a;
+    $('#busca').value = '';
+    $('#sugestoes').innerHTML = '';
+    $('#escolhido').innerHTML = `<div class="linha" style="margin-top:12px"><div>
+        <div class="nome">${esc(a.nome)}</div>
+        <div class="detalhe">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || '')} · ${esc(a.telefone || 'sem telefone')}</div></div>
+      <button class="link" id="trocar">Trocar</button></div>`;
+    $('#trocar').onclick = () => { aluno = null; $('#escolhido').innerHTML = ''; $('#form').hidden = true; $('#busca').focus(); };
+    $('#form').hidden = false;
+    $('#depois').innerHTML = '';
+  };
+
+  let t;
+  $('#busca').oninput = () => {
+    clearTimeout(t);
+    t = setTimeout(async () => {
+      const termo = $('#busca').value.trim().replace(/[%,()]/g, ' ');
+      if (termo.length < 2) { $('#sugestoes').innerHTML = ''; return; }
+      const { data, error } = await sb.from('estudantes').select('id,nome,ra,dig_ra,serie,telefone,responsavel')
+        .eq('ativo', true).or(`nome.ilike.%${termo}%,ra.ilike.%${termo}%`).order('nome').limit(8);
+      if (error) return aviso(traduzErro(error), true);
+      $('#sugestoes').innerHTML = data.length
+        ? data.map((a, i) => `<li><button class="item" data-i="${i}"><div class="nome">${esc(a.nome)}</div>
+            <div class="detalhe">RA ${esc(a.ra)} · ${esc(a.serie || '')}</div></button></li>`).join('')
+        : '<li class="suave">Nenhum estudante encontrado.</li>';
+      $tela.querySelectorAll('#sugestoes button.item').forEach((b) => { b.onclick = () => escolher(data[b.dataset.i]); });
+    }, 250);
+  };
+
+  $('#form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (!aluno) return aviso('Escolha o estudante.', true);
+    const btn = ev.submitter; btn.disabled = true;
+    const tipo = $('#tipo').value;
+    try {
+      const { error } = await sb.from('ocorrencias').insert({
+        escola_id: estado.perfil.escola_id,
+        estudante_id: aluno.id,
+        tipo,
+        observacao: $('#obs').value.trim() || null,
+        ocorrido_em: new Date($('#quando').value).toISOString(),
+        registrado_por: estado.usuario.id,
+      });
+      if (error) throw error;
+      aviso('✅ Ocorrência registrada.');
+      const link = linkWhats(aluno.telefone, mensagemWhats(tipo, aluno.nome));
+      $('#form').hidden = true;
+      $('#depois').innerHTML = `<div class="cartao">
+        <p><strong>${esc(tipo)}</strong> registrada para ${esc(aluno.nome)}.</p>
+        ${link ? `<a class="botao verde" href="${esc(link)}" target="_blank" rel="noopener">💬 Avisar a família pelo WhatsApp</a>`
+               : '<p class="suave" style="margin-top:8px">Sem telefone válido no cadastro para enviar WhatsApp.</p>'}
+        <a class="botao secundario" href="#aluno/${aluno.id}">Ver ficha do estudante</a>
+        <button class="botao secundario" id="outro">Registrar outro estudante</button></div>`;
+      $('#outro').onclick = () => telaRegistro();
+      $('#obs').value = '';
+    } catch (e) {
+      aviso(traduzErro(e), true);
+    } finally { btn.disabled = false; }
+  };
+
+  if (aluno) escolher(aluno); else $('#busca').focus();
+}
+
+// ------------------------------------------------------------------ histórico
+async function telaHistorico() {
+  telaCabecalho('Histórico', true);
+  const hoje = new Date();
+  const trintaDias = new Date(hoje.getTime() - 30 * 86400000);
+  const iso = (d) => agoraLocal(d).slice(0, 10);
+  $tela.innerHTML = `
+    <form class="cartao" id="filtros">
+      <label>Nome do estudante<input id="fNome" type="search" autocomplete="off"></label>
+      <label>Série<input id="fSerie" type="search" placeholder="Ex.: 9°A" autocomplete="off"></label>
+      <label>Tipo<select id="fTipo"><option value="">Todos</option>${TIPOS.map((t) => `<option>${esc(t)}</option>`).join('')}</select></label>
+      <div class="duas"><label>De<input type="date" id="fDe" value="${iso(trintaDias)}"></label>
+        <label>Até<input type="date" id="fAte" value="${iso(hoje)}"></label></div>
+      <button class="botao" type="submit">Pesquisar</button>
+    </form>
+    <div id="resultado"></div>`;
+
+  const pesquisar = async () => {
+    const nome = $('#fNome').value.trim().replace(/[%,()]/g, ' ');
+    const serie = $('#fSerie').value.trim().replace(/[%,()]/g, ' ');
+    let q = sb.from('ocorrencias')
+      .select('id,tipo,observacao,ocorrido_em,estudante_id,estudantes!inner(nome,serie,ra)')
+      .order('ocorrido_em', { ascending: false }).limit(500);
+    if (nome) q = q.ilike('estudantes.nome', `%${nome}%`);
+    if (serie) q = q.ilike('estudantes.serie', `%${serie}%`);
+    if ($('#fTipo').value) q = q.eq('tipo', $('#fTipo').value);
+    if ($('#fDe').value) q = q.gte('ocorrido_em', inicioDoDia($('#fDe').value));
+    if ($('#fAte').value) q = q.lte('ocorrido_em', fimDoDia($('#fAte').value));
+    const { data, error } = await q;
+    if (error) return aviso(traduzErro(error), true);
+    $('#resultado').innerHTML = `
+      <div class="cartao"><h2>Totais (${data.length}${data.length === 500 ? '+, mostrando os 500 mais recentes' : ''})</h2>
+        ${graficoBarras(contarPorTipo(data))}</div>
+      <div class="cartao"><h2>Ocorrências</h2>${listaOcorrencias(data, true)}</div>`;
+    ligarApagar(pesquisar);
+  };
+  $('#filtros').onsubmit = (ev) => { ev.preventDefault(); pesquisar(); };
+  await pesquisar();
 }
 
 // ------------------------------------------------------------------ importar

@@ -105,3 +105,13 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
 @media (min-width: 600px) {
   .menu { grid-template-columns: repeat(3, 1fr); }
 }
+
+.botao.verde { background: #25D366; }
+.barras { display: grid; gap: 10px; }
+.barra-linha { display: grid; grid-template-columns: 130px 1fr 28px; align-items: center; gap: 8px; font-size: .85rem; }
+.barra-trilho { background: #edf2f7; border-radius: 6px; height: 18px; overflow: hidden; }
+.barra { display: block; height: 100%; border-radius: 6px; min-width: 2px; }
+.barra-num { text-align: right; }
+.duas { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+details.cartao summary { cursor: pointer; color: var(--primaria); }
+.lista a { color: var(--primaria); text-decoration: none; }
