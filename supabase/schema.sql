@@ -252,6 +252,17 @@ create policy oficios_inserir on public.oficios for insert to authenticated
 -- oficio_sequencia: sem políticas = só a função proximo_numero_oficio mexe nela.
 
 -- ---------------------------------------------------------------------
+-- 8b. Permissões para usuários logados (as regras acima limitam o que cada um vê)
+-- ---------------------------------------------------------------------
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on
+  public.escolas, public.convites, public.perfis, public.estudantes,
+  public.ocorrencias, public.oficios
+  to authenticated;
+grant execute on function public.minha_escola(), public.sou_admin(),
+  public.proximo_numero_oficio(int) to authenticated;
+
+-- ---------------------------------------------------------------------
 -- 9. Armazenamento do brasão/logo da escola
 -- ---------------------------------------------------------------------
 insert into storage.buckets (id, name, public)
