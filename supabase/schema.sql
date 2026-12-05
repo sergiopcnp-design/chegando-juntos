@@ -233,6 +233,10 @@ create policy estudantes_editar on public.estudantes for update to authenticated
   using (escola_id = public.minha_escola())
   with check (escola_id = public.minha_escola());
 
+drop policy if exists estudantes_apagar on public.estudantes;
+create policy estudantes_apagar on public.estudantes for delete to authenticated
+  using (escola_id = public.minha_escola() and public.sou_admin());
+
 drop policy if exists ocorrencias_ler on public.ocorrencias;
 create policy ocorrencias_ler on public.ocorrencias for select to authenticated
   using (escola_id = public.minha_escola());

@@ -461,7 +461,24 @@ async function telaEditarAluno(id) {
         <p class="suave">Desmarque se o aluno foi transferido ou saiu. O histórico continua guardado.</p></div>`}
       <button class="botao" type="submit">💾 Salvar</button>
       <a class="botao secundario" href="${novo ? '#alunos' : '#aluno/' + a.id}">Cancelar</a>
-    </form>`;
+    </form>
+    ${!novo && souAdmin() ? `<div class="cartao" style="margin-top:24px;border-color:#f5c2c2">
+      <h2 style="color:var(--vermelho)">Excluir estudante</h2>
+      <p class="suave">Apaga o estudante e também todas as ocorrências e ofícios dele. Use para dados de teste ou cadastro errado.
+      Para aluno transferido, prefira desmarcar "Estudante ativo".</p>
+      <button class="botao perigo" id="excluir" type="button">🗑️ Excluir definitivamente</button></div>` : ''}`;
+  $('#excluir')?.addEventListener('click', async () => {
+    const [{ count: nOc }, { count: nOf }] = await Promise.all([
+      sb.from('ocorrencias').select('id', { count: 'exact', head: true }).eq('estudante_id', a.id),
+      sb.from('oficios').select('id', { count: 'exact', head: true }).eq('estudante_id', a.id),
+    ]);
+    if (!confirm(`Excluir ${a.nome} definitivamente?\n\nTambém serão apagadas ${nOc || 0} ocorrência(s) e ${nOf || 0} ofício(s). Não dá para desfazer.`)) return;
+    const { data: apagados, error } = await sb.from('estudantes').delete().eq('id', a.id).select('id');
+    if (error) return aviso(traduzErro(error), true);
+    if (!apagados?.length) return aviso('Não foi possível excluir. Falta liberar a exclusão no banco (SQL).', true);
+    aviso(`${a.nome} excluído.`);
+    location.hash = '#alunos';
+  });
 
   $('#telefone').oninput = (ev) => {
     const v = ev.target.value.replace(/\D/g, '').slice(0, 11);
