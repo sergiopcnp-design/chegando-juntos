@@ -80,10 +80,10 @@ export async function gerarPDF(d) {
   doc.setFontSize(12); doc.setFont('helvetica', 'bold');
   doc.text('COMUNICADO FORMAL DE BUSCA ATIVA ESCOLAR', 105, 72, { align: 'center' });
 
-  const estilo = { theme: 'striped', headStyles: { fillColor: [15, 76, 129] }, styles: { fontSize: 9 }, columnStyles: { 0: { cellWidth: 48, fontStyle: 'bold' } } };
+  const estilo = { theme: 'striped', rowPageBreak: 'avoid', headStyles: { fillColor: [15, 76, 129] }, styles: { fontSize: 9 }, columnStyles: { 0: { cellWidth: 48, fontStyle: 'bold' } } };
   doc.autoTable({
     ...estilo, startY: 78,
-    head: [['1. DADOS COMPLEMENTARES DA UNIDADE DE ENSINO', '']],
+    head: [[{ content: '1. DADOS COMPLEMENTARES DA UNIDADE DE ENSINO', colSpan: 2 }]],
     body: [
       ['Nome da Escola:', e.nome || ''],
       ['Bairro / CEP:', `${e.bairro || ''} | CEP: ${e.cep || ''}`],
@@ -93,7 +93,7 @@ export async function gerarPDF(d) {
   });
   doc.autoTable({
     ...estilo, startY: doc.lastAutoTable.finalY + 6,
-    head: [['2. DADOS IDENTIFICATÓRIOS DO ESTUDANTE', '']],
+    head: [[{ content: '2. DADOS IDENTIFICATÓRIOS DO ESTUDANTE', colSpan: 2 }]],
     body: [
       ['Nome do Aluno:', a.nome || ''],
       ['RA do Aluno:', t.ra],
@@ -106,7 +106,7 @@ export async function gerarPDF(d) {
   });
   doc.autoTable({
     ...estilo, startY: doc.lastAutoTable.finalY + 6,
-    head: [['3. QUADRO DE INFREQUÊNCIA E NÍVEL EDUCACIONAL', '']],
+    head: [[{ content: '3. QUADRO DE INFREQUÊNCIA E NÍVEL EDUCACIONAL', colSpan: 2 }]],
     body: [
       ['Nível de Ensino:', t.nivel],
       ['Série / Ano Atual:', f.serie || ''],
@@ -117,7 +117,7 @@ export async function gerarPDF(d) {
   });
   doc.autoTable({
     ...estilo, startY: doc.lastAutoTable.finalY + 6,
-    head: [['4. DIAGNÓSTICO SOCIOFAMILIAR E ESTRATÉGIAS EXECUTADAS', '']],
+    head: [[{ content: '4. DIAGNÓSTICO SOCIOFAMILIAR E ESTRATÉGIAS EXECUTADAS', colSpan: 2 }]],
     body: [
       ['Meios de Contato Tentados:', t.providencias],
       ['Situação Sociofamiliar:', f.situacaoFamiliar || 'Não informada'],
