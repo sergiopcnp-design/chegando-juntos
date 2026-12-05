@@ -1,6 +1,6 @@
 // Service worker simples: permite instalar o app e guarda as telas para abrir mais rápido.
 // Os dados sempre vêm da internet (o app funciona online).
-const CACHE = 'cj-v4';
+const CACHE = 'cj-v5';
 const ARQUIVOS = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/importacao.js', 'js/ocorrencias.js', 'js/documentos.js', 'js/config.js', 'manifest.webmanifest', 'icons/icone-192.png'];
 
 self.addEventListener('install', (e) => {
@@ -14,7 +14,7 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request).then((r) => {
+    fetch(e.request, { cache: 'no-cache' }).then((r) => {
       const copia = r.clone();
       caches.open(CACHE).then((c) => c.put(e.request, copia));
       return r;

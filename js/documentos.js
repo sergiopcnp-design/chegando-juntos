@@ -211,10 +211,33 @@ export async function gerarWord(d) {
   return Packer.toBlob(doc);
 }
 
+// Mostra o documento pronto com botões para abrir, compartilhar ou baixar.
+// No celular, baixar automaticamente costuma ser bloqueado (principalmente no iPhone),
+// por isso a pessoa toca no botão.
 export function baixar(blob, nome) {
   const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url; link.download = nome;
-  document.body.appendChild(link); link.click(); link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  const tipo = nome.endsWith('.pdf') ? 'application/pdf'
+    : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const arquivo = new File([blob], nome, { type: tipo });
+  const podeCompartilhar = !!(navigator.canShare && navigator.canShare({ files: [arquivo] }));
+
+  document.getElementById('docPronto')?.remove();
+  const fundo = document.createElement('div');
+  fundo.id = 'docPronto';
+  fundo.className = 'doc-fundo';
+  fundo.innerHTML = `<div class="doc-caixa" role="dialog" aria-label="Documento pronto">
+      <h2>📄 Documento pronto</h2>
+      <p class="suave" style="word-break:break-all">${nome.replace(/[<>&"]/g, '')}</p>
+      ${podeCompartilhar ? '<button class="botao" data-acao="compartilhar">📤 Compartilhar ou salvar</button>' : ''}
+      <a class="botao ${podeCompartilhar ? 'secundario' : ''}" href="${url}" download="${nome}" data-acao="baixar">⬇️ Baixar</a>
+      ${tipo === 'application/pdf' ? `<a class="botao secundario" href="${url}" target="_blank" rel="noopener">👁️ Abrir</a>` : ''}
+      <button class="link" data-acao="fechar" style="display:block;margin:6px auto 0">Fechar</button>
+    </div>`;
+  document.body.appendChild(fundo);
+  const fechar = () => { fundo.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000); };
+  fundo.querySelector('[data-acao="fechar"]').onclick = fechar;
+  fundo.onclick = (ev) => { if (ev.target === fundo) fechar(); };
+  fundo.querySelector('[data-acao="compartilhar"]')?.addEventListener('click', async () => {
+    try { await navigator.share({ files: [arquivo], title: nome }); } catch (_) { /* cancelado */ }
+  });
 }
