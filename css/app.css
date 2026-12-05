@@ -121,3 +121,4 @@ label.caixa input { width: 22px; height: 22px; margin: 0; }
 .doc-caixa { background: #fff; width: 100%; max-width: 480px; border-radius: 16px 16px 0 0; padding: 20px 16px calc(16px + env(safe-area-inset-bottom)); }
 .doc-caixa h2 { color: var(--primaria); font-size: 1.1rem; margin-bottom: 4px; }
 @media (min-width: 600px) { .doc-fundo { align-items: center; } .doc-caixa { border-radius: 16px; } }
+.menu a.destaque { border-color: #f6ad55; background: #fffaf0; }

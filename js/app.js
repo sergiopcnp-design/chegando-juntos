@@ -15,7 +15,8 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const $ = (sel) => $tela.querySelector(sel);
 const souAdmin = () => estado.perfil?.papel === 'admin';
 const souProfessor = () => estado.perfil?.papel === 'professor';
-const NOMES_PAPEL = { admin: 'Administrador', operador: 'Operador', professor: 'Professor' };
+const souGestor = () => ['admin', 'gestor'].includes(estado.perfil?.papel);
+const NOMES_PAPEL = { admin: 'Administrador', gestor: 'Gestor', operador: 'Operador', professor: 'Professor' };
 
 function aviso(msg, erro = false) {
   const el = document.getElementById('aviso');
@@ -94,6 +95,7 @@ const rotas = {
   'oficio-novo': telaOficioNovo,
   backup: telaBackup,
   minhas: telaMinhas,
+  encaminhamentos: telaEncaminhamentos,
   relatorios: telaRelatorios,
 };
 
@@ -101,6 +103,7 @@ async function rotear() {
   const [nome, param] = (location.hash.slice(1) || 'inicio').split('/');
   if (!estado.usuario) return telaEntrar();
   if (!estado.perfil) return telaSemAcesso();
+  if (nome === 'encaminhamentos' && !souGestor()) { location.hash = '#inicio'; return; }
   const liberadasProfessor = ['inicio', 'registro', 'minhas'];
   const fn = (souProfessor() && !liberadasProfessor.includes(nome)) ? telaInicio : (rotas[nome] || telaInicio);
   try {
@@ -196,11 +199,18 @@ async function telaInicio() {
     return;
   }
   const { count } = await sb.from('estudantes').select('id', { count: 'exact', head: true }).eq('ativo', true);
+  let pendentes = 0;
+  if (souGestor()) {
+    const r = await sb.from('ocorrencias').select('id', { count: 'exact', head: true }).in('tipo', TIPOS_SALA).is('encaminhado_em', null);
+    pendentes = r.count || 0;
+  }
   $tela.innerHTML = `
     <div class="cartao">
       <p>Olá${estado.perfil.nome ? ', ' + esc(estado.perfil.nome) : ''}! <span class="suave">${count ?? 0} estudantes cadastrados.</span></p>
     </div>
     <nav class="menu">
+      ${souGestor() ? `<a href="#encaminhamentos" class="${pendentes ? 'destaque' : ''}"><span class="ic">📨</span><strong>Encaminhamentos</strong>
+        <small>${pendentes ? `<b>${pendentes} pendente${pendentes > 1 ? 's' : ''}</b>` : 'Nenhum pendente'}</small></a>` : ''}
       <a href="#alunos"><span class="ic">🧑‍🎓</span><strong>Estudantes</strong><small>Buscar e ver a ficha</small></a>
       <a href="#importar"><span class="ic">📥</span><strong>Importar planilha</strong><small>Excel ou CSV</small></a>
       <a href="#registro"><span class="ic">📋</span><strong>Registro diário</strong><small>Atraso, saída, sala de aula</small></a>
@@ -248,7 +258,7 @@ async function telaAluno(id) {
   telaCabecalho('Ficha do estudante', true);
   const [{ data: a, error }, { data: ocs, error: e2 }] = await Promise.all([
     sb.from('estudantes').select('*').eq('id', id).single(),
-    sb.from('ocorrencias').select('id,tipo,observacao,disciplina,ocorrido_em,registrado_por').eq('estudante_id', id).order('ocorrido_em', { ascending: false }),
+    sb.from('ocorrencias').select('id,tipo,observacao,disciplina,ocorrido_em,registrado_por,encaminhado_em,encaminhamento').eq('estudante_id', id).order('ocorrido_em', { ascending: false }),
   ]);
   if (error || e2) throw error || e2;
   await carregarNomes();
@@ -319,6 +329,8 @@ function listaOcorrencias(ocs, comAluno) {
     ${comAluno && o.estudantes ? `<div class="nome" style="margin-top:6px"><a href="#aluno/${o.estudante_id}">${esc(o.estudantes.nome)}</a>
       <span class="detalhe"> · ${esc(o.estudantes.serie || '')}</span></div>` : ''}
     ${o.disciplina ? `<div class="detalhe" style="margin-top:4px">📚 ${esc(o.disciplina)}</div>` : ''}
+    ${ehSala(o.tipo) ? (o.encaminhado_em ? `<div class="detalhe" style="margin-top:4px;color:#22663f">✔️ Encaminhada em ${dataHora(o.encaminhado_em)}${o.encaminhamento ? ': ' + esc(o.encaminhamento) : ''}</div>`
+      : '<div class="detalhe" style="margin-top:4px;color:#9b2c2c">⏳ Aguardando encaminhamento da gestão</div>') : ''}
     ${o.observacao ? `<div class="detalhe" style="margin-top:4px">${esc(o.observacao)}</div>` : ''}
     ${souAdmin() ? `<button class="link" data-apagar="${o.id}" style="font-size:.8rem;padding:4px 0">Apagar</button>` : ''}
   </li>`).join('')}</ul>`;
@@ -446,7 +458,9 @@ async function telaMinhas() {
     ${data.length ? `<ul class="lista">${data.map((o) => `<li>
       <div class="linha"><span class="etiqueta">${esc(o.tipo)}</span><span class="detalhe">${dataHora(o.ocorrido_em)}</span></div>
       <div class="nome" style="margin-top:6px">${esc(o.nome)} <span class="detalhe">· ${esc(o.serie || '')}${o.disciplina ? ' · ' + esc(o.disciplina) : ''}</span></div>
-      ${o.observacao ? `<div class="detalhe" style="margin-top:4px">${esc(o.observacao)}</div>` : ''}</li>`).join('')}</ul>`
+      ${o.observacao ? `<div class="detalhe" style="margin-top:4px">${esc(o.observacao)}</div>` : ''}
+      ${o.encaminhado_em ? `<div class="detalhe" style="margin-top:4px;color:#22663f">✔️ Encaminhada pela gestão${o.encaminhamento ? ': ' + esc(o.encaminhamento) : ''}</div>`
+        : '<div class="detalhe" style="margin-top:4px">⏳ Aguardando a gestão</div>'}</li>`).join('')}</ul>`
       : '<p class="suave">Você ainda não registrou ocorrências.</p>'}</div>`;
 }
 
@@ -472,7 +486,7 @@ async function telaHistorico() {
     const nome = $('#fNome').value.trim().replace(/[%,()]/g, ' ');
     const serie = $('#fSerie').value.trim().replace(/[%,()]/g, ' ');
     let q = sb.from('ocorrencias')
-      .select('id,tipo,observacao,disciplina,ocorrido_em,registrado_por,estudante_id,estudantes!inner(nome,serie,ra)')
+      .select('id,tipo,observacao,disciplina,ocorrido_em,registrado_por,encaminhado_em,encaminhamento,estudante_id,estudantes!inner(nome,serie,ra)')
       .order('ocorrido_em', { ascending: false }).limit(500);
     if (nome) q = q.ilike('estudantes.nome', `%${nome}%`);
     if (serie) q = q.ilike('estudantes.serie', `%${serie}%`);
@@ -935,6 +949,66 @@ async function telaRelatorios() {
   };
 }
 
+// ------------------------------------------------------------------ encaminhamentos (gestor e administrador)
+async function telaEncaminhamentos(aba = 'pendentes') {
+  telaCabecalho('Encaminhamentos', true);
+  await carregarNomes();
+  let q = sb.from('ocorrencias')
+    .select('id,tipo,observacao,disciplina,ocorrido_em,registrado_por,encaminhado_em,encaminhado_por,encaminhamento,estudante_id,estudantes!inner(nome,serie,ra,telefone,responsavel)')
+    .in('tipo', TIPOS_SALA);
+  q = aba === 'pendentes' ? q.is('encaminhado_em', null).order('ocorrido_em') : q.not('encaminhado_em', 'is', null).order('encaminhado_em', { ascending: false }).limit(100);
+  const { data, error } = await q;
+  if (error) throw error;
+  $tela.innerHTML = `
+    <div class="duas" style="margin-bottom:14px">
+      <a class="botao ${aba === 'pendentes' ? '' : 'secundario'}" style="margin:0" href="#encaminhamentos/pendentes">⏳ Pendentes</a>
+      <a class="botao ${aba === 'pendentes' ? 'secundario' : ''}" style="margin:0" href="#encaminhamentos/feitos">✔️ Encaminhadas</a>
+    </div>
+    ${!data.length ? `<div class="cartao"><p class="suave">${aba === 'pendentes' ? 'Nenhuma ocorrência de sala de aula aguardando encaminhamento. 🎉' : 'Nenhuma ocorrência encaminhada ainda.'}</p></div>` : ''}
+    ${data.map((o, i) => {
+      const e = o.estudantes;
+      const msg = mensagemWhats(o.tipo, e.nome) ;
+      return `<div class="cartao" data-card="${i}">
+        <div class="linha"><span class="etiqueta vermelha">${esc(o.tipo)}</span><span class="detalhe">${dataHora(o.ocorrido_em)}</span></div>
+        <div class="nome" style="margin-top:8px"><a href="#aluno/${o.estudante_id}">${esc(e.nome)}</a> <span class="detalhe">· ${esc(e.serie || '')}</span></div>
+        <div class="detalhe">${o.disciplina ? '📚 ' + esc(o.disciplina) + ' · ' : ''}Registrado${quemRegistrou(o).replace(' · ', ' ')}</div>
+        ${o.observacao ? `<p style="margin-top:8px">${esc(o.observacao)}</p>` : ''}
+        <div class="detalhe" style="margin-top:6px">Responsável: ${esc(e.responsavel || '—')} · ${esc(e.telefone || 'sem telefone')}</div>
+        ${aba === 'pendentes' ? `
+          <label>Mensagem para a família (pode editar)<textarea rows="5" data-msg="${i}">${esc(msg)}</textarea></label>
+          ${linkWhats(e.telefone, 'x') ? `<button class="botao verde" data-whats="${i}">💬 Enviar pelo WhatsApp</button>`
+            : '<p class="suave" style="margin-top:8px">Sem telefone válido no cadastro. Complete em Editar dados e contatos.</p>'}
+          <label>Encaminhamento dado<input data-enc="${i}" placeholder="Ex.: Família avisada por WhatsApp; pais convocados para reunião"></label>
+          <button class="botao secundario" data-marcar="${i}">✔️ Marcar como encaminhada</button>`
+        : `<p class="detalhe" style="margin-top:8px;color:#22663f">✔️ ${dataHora(o.encaminhado_em)}${estado.nomes?.[o.encaminhado_por] ? ' por ' + esc(estado.nomes[o.encaminhado_por].nome) : ''}: ${esc(o.encaminhamento || '')}</p>`}
+      </div>`;
+    }).join('')}`;
+
+  $tela.querySelectorAll('[data-whats]').forEach((b) => {
+    b.onclick = () => {
+      const i = b.dataset.whats;
+      const link = linkWhats(data[i].estudantes.telefone, $tela.querySelector(`[data-msg="${i}"]`).value);
+      window.open(link, '_blank', 'noopener');
+      const enc = $tela.querySelector(`[data-enc="${i}"]`);
+      if (!enc.value) enc.value = 'Família avisada por WhatsApp';
+    };
+  });
+  $tela.querySelectorAll('[data-marcar]').forEach((b) => {
+    b.onclick = async () => {
+      const i = b.dataset.marcar;
+      const texto = $tela.querySelector(`[data-enc="${i}"]`).value.trim();
+      if (!texto) { aviso('Descreva o encaminhamento dado.', true); return; }
+      b.disabled = true;
+      const { data: feitos, error: err } = await sb.from('ocorrencias')
+        .update({ encaminhado_em: new Date().toISOString(), encaminhado_por: estado.usuario.id, encaminhamento: texto })
+        .eq('id', data[i].id).select('id');
+      if (err || !feitos?.length) { b.disabled = false; aviso(err ? traduzErro(err) : 'Não foi possível marcar. Falta rodar o SQL do perfil gestor.', true); return; }
+      aviso('Ocorrência encaminhada.');
+      telaEncaminhamentos('pendentes');
+    };
+  });
+}
+
 // ------------------------------------------------------------------ importar
 // Lê CSV como texto (aceita UTF-8 e o padrão do Excel/Windows) e Excel como planilha
 async function lerArquivoPlanilha(arq) {
@@ -1115,6 +1189,7 @@ async function telaUsuarios() {
       <label>Nome<input id="nome" required></label>
       <label>E-mail<input id="email" type="email" required></label>
       <label>Papel<select id="papel"><option value="operador">Operador (registra e consulta)</option>
+        <option value="gestor">Gestor – diretor/vice (encaminha as ocorrências para a família)</option>
         <option value="professor">Professor (só registra ocorrências de sala de aula)</option>
         <option value="admin">Administrador (também gerencia escola e usuários)</option></select></label>
       <button class="botao" type="submit">Autorizar</button>
