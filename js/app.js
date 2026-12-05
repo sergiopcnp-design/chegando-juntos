@@ -504,6 +504,17 @@ async function telaEditarAluno(id) {
 // ------------------------------------------------------------------ ofícios
 const numeroOficio = (o) => `${String(o.numero).padStart(3, '0')}/${o.ano}`;
 
+// Aceita "45", "045/2026", "45/26", "045-2026". Sem ano, usa o ano atual.
+function lerNumeroOficio(texto, anoAtual = new Date().getFullYear()) {
+  const m = String(texto || '').trim().match(/^(\d{1,5})\s*(?:[\/\-.]\s*(\d{2}|\d{4}))?$/);
+  if (!m) return null;
+  const numero = Number(m[1]);
+  let ano = m[2] ? Number(m[2]) : anoAtual;
+  if (ano < 100) ano += 2000;
+  if (numero < 1 || ano < 2000 || ano > 2100) return null;
+  return { numero, ano };
+}
+
 async function logoDaEscola(escola) {
   if (!escola.logo_path) return null;
   try {
@@ -579,7 +590,9 @@ async function telaOficioNovo(idAluno) {
     </div>
     <form id="form">
       <div class="cartao">
-        <h2>2. Destino e motivo</h2>
+        <h2>2. Número, destino e motivo</h2>
+        <label>Nº do ofício *<input id="numOficio" required placeholder="Ex.: 045/2026" autocomplete="off"></label>
+        <p class="suave">Confira com a numeração da secretaria. A sugestão é o próximo número depois do último ofício emitido pelo app.</p>
         <label>Conselho Tutelar<select id="conselho">${CONSELHOS.map((c) => `<option ${c === e.conselho_padrao ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
         ${caixa('evasao', 'Evasão escolar')}
         ${caixa('faltas', 'Reiteração de faltas injustificadas')}
@@ -605,8 +618,12 @@ async function telaOficioNovo(idAluno) {
       ${!e.diretor || !e.cabecalho ? `<div class="cartao"><p class="suave">⚠️ Cabeçalho ou diretor(a) da escola não preenchidos.
         ${souAdmin() ? 'Complete em <a href="#escola">Dados da escola</a>.' : 'Peça ao administrador para completar.'}</p></div>` : ''}
       <button class="botao" type="submit">💾 Emitir ofício e baixar PDF</button>
-      <p class="suave" style="text-align:center;margin-top:8px">O número é gerado na hora de emitir. O Word fica disponível na lista de ofícios.</p>
+      <p class="suave" style="text-align:center;margin-top:8px">O Word fica disponível na lista de ofícios.</p>
     </form>`;
+
+  const anoAtual = new Date().getFullYear();
+  const { data: ultimo } = await sb.from('oficios').select('numero').eq('ano', anoAtual).order('numero', { ascending: false }).limit(1);
+  $('#numOficio').value = `${String((ultimo?.[0]?.numero || 0) + 1).padStart(3, '0')}/${anoAtual}`;
 
   const escolher = async (a) => {
     aluno = a;
@@ -639,16 +656,16 @@ async function telaOficioNovo(idAluno) {
   $('#form').onsubmit = async (ev) => {
     ev.preventDefault();
     if (!aluno) { aviso('Escolha o estudante.', true); return; }
-    if (!confirm('Emitir o ofício agora? Ele recebe um número oficial que não pode ser reutilizado.')) return;
+    if (!confirm(`Emitir o ofício Nº ${$('#numOficio').value.trim()}?`)) return;
     const btn = ev.submitter; btn.disabled = true; btn.textContent = 'Emitindo…';
     try {
       const f = {};
       ['evasao', 'faltas', 'infantil', 'fundamental', 'medio', ...PROVIDENCIAS.map(([k]) => k)].forEach((k) => { f[k] = $('#' + k).checked; });
       ['serie', 'quantidadeFaltas', 'datasFaltas', 'observacoesAluno', 'situacaoFamiliar', 'motivosFaltas', 'encaminhamentos',
         'retornoAluno', 'dataConselho', 'outrosOrgaos'].forEach((k) => { f[k] = $('#' + k).value.trim(); });
-      const ano = new Date().getFullYear();
-      const { data: numero, error: e1 } = await sb.rpc('proximo_numero_oficio', { p_ano: ano });
-      if (e1) throw e1;
+      const lido = lerNumeroOficio($('#numOficio').value);
+      if (!lido) throw new Error('Número do ofício inválido. Use o formato 045/2026.');
+      const { numero, ano } = lido;
       const dados = {
         f,
         aluno: {
@@ -662,7 +679,10 @@ async function telaOficioNovo(idAluno) {
         escola_id: estado.perfil.escola_id, estudante_id: aluno.id, ano, numero,
         conselho: $('#conselho').value, dados, emitido_por: estado.usuario.id,
       }).select().single();
-      if (e2) throw e2;
+      if (e2) {
+        if (e2.code === '23505') throw new Error(`Já existe um ofício Nº ${String(numero).padStart(3, '0')}/${ano} no app. Confira o número.`);
+        throw e2;
+      }
       aviso(`Ofício Nº ${numeroOficio(oficio)} emitido.`);
       await baixarOficio(oficio, 'pdf');
       location.hash = '#oficios';
