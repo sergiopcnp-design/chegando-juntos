@@ -79,6 +79,8 @@ const rotas = {
   usuarios: telaUsuarios,
   registro: telaRegistro,
   historico: telaHistorico,
+  'editar-aluno': telaEditarAluno,
+  'novo-aluno': () => telaEditarAluno(),
 };
 
 async function rotear() {
@@ -191,23 +193,27 @@ async function telaAlunos() {
   $tela.innerHTML = `
     <div class="cartao">
       <label>Buscar por nome, RA ou série<input id="busca" type="search" placeholder="Ex.: João, 114514302, 9°A" autocomplete="off"></label>
+      <label class="caixa" style="margin-top:12px"><input type="checkbox" id="inativos"> Mostrar também os inativos</label>
     </div>
+    <a class="botao" href="#novo-aluno" style="margin:-4px 0 14px">➕ Cadastrar estudante</a>
     <div class="cartao"><ul class="lista" id="lista"><li class="suave">Carregando…</li></ul></div>`;
   const listar = async () => {
     const termo = $('#busca').value.trim().replace(/[%,()]/g, ' ');
-    let q = sb.from('estudantes').select('id,nome,ra,dig_ra,serie').eq('ativo', true).order('nome').limit(100);
+    let q = sb.from('estudantes').select('id,nome,ra,dig_ra,serie,ativo').order('nome').limit(100);
+    if (!$('#inativos').checked) q = q.eq('ativo', true);
     if (termo) q = q.or(`nome.ilike.%${termo}%,ra.ilike.%${termo}%,serie.ilike.%${termo}%`);
     const { data, error } = await q;
     if (error) return aviso(traduzErro(error), true);
     $('#lista').innerHTML = data.length
       ? data.map((a) => `<li><button class="item" data-id="${a.id}">
-          <div class="nome">${esc(a.nome)}</div>
+          <div class="nome">${esc(a.nome)}${a.ativo ? '' : ' <span class="etiqueta">inativo</span>'}</div>
           <div class="detalhe">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || 'sem série')}</div></button></li>`).join('')
       : `<li class="suave">${termo ? 'Nenhum estudante encontrado.' : 'Nenhum estudante cadastrado. Importe a planilha.'}</li>`;
     $tela.querySelectorAll('button.item').forEach((b) => { b.onclick = () => { location.hash = '#aluno/' + b.dataset.id; }; });
   };
   let t;
   $('#busca').oninput = () => { clearTimeout(t); t = setTimeout(listar, 250); };
+  $('#inativos').onchange = listar;
   await listar();
 }
 
@@ -222,9 +228,10 @@ async function telaAluno(id) {
   const tel = (a.telefone || '').replace(/\D/g, '');
   $tela.innerHTML = `
     <div class="cartao">
-      <h2>${esc(a.nome)}</h2>
+      <h2>${esc(a.nome)}${a.ativo ? '' : ' <span class="etiqueta">inativo</span>'}</h2>
       <p class="suave">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || 'sem série')}</p>
       <a class="botao" href="#registro/${a.id}">📋 Registrar ocorrência</a>
+      <a class="botao secundario" href="#editar-aluno/${a.id}">✏️ Editar dados e contatos</a>
       ${tel ? `<a class="botao secundario" href="tel:${tel}">📞 Ligar para o responsável</a>` : ''}
     </div>
     <div class="cartao">
@@ -410,6 +417,84 @@ async function telaHistorico() {
   };
   $('#filtros').onsubmit = (ev) => { ev.preventDefault(); pesquisar(); };
   await pesquisar();
+}
+
+// ------------------------------------------------------------------ cadastrar / editar estudante
+async function telaEditarAluno(id) {
+  const novo = !id;
+  telaCabecalho(novo ? 'Cadastrar estudante' : 'Editar estudante', true);
+  let a = { ativo: true };
+  if (!novo) {
+    const { data, error } = await sb.from('estudantes').select('*').eq('id', id).single();
+    if (error) throw error;
+    a = data;
+  }
+  const campo = (k, rotulo, extra = '') => `<label>${rotulo}<input id="${k}" value="${esc(a[k])}" ${extra}></label>`;
+  $tela.innerHTML = `
+    <form id="form">
+      <div class="cartao">
+        <h2>Identificação</h2>
+        ${campo('nome', 'Nome completo *', 'required')}
+        <div class="duas">${campo('ra', 'RA *', 'required inputmode="numeric"')}${campo('dig_ra', 'Dígito do RA', 'maxlength="2"')}</div>
+        ${campo('serie', 'Série / turma', 'placeholder="Ex.: 9°A"')}
+        <label>Data de nascimento<input type="date" id="data_nascimento" value="${esc(a.data_nascimento || '')}"></label>
+      </div>
+      <div class="cartao">
+        <h2>Contatos</h2>
+        ${campo('responsavel', 'Responsável')}
+        ${campo('telefone', 'Telefone / WhatsApp', 'type="tel" inputmode="tel" placeholder="(11) 99999-9999"')}
+        ${campo('mae', 'Mãe')}
+        ${campo('pai', 'Pai')}
+      </div>
+      <div class="cartao">
+        <h2>Endereço</h2>
+        ${campo('endereco', 'Rua e número')}
+        ${campo('bairro', 'Bairro')}
+        ${campo('cep', 'CEP', 'inputmode="numeric" placeholder="00000-000"')}
+      </div>
+      ${novo ? '' : `<div class="cartao"><label class="caixa"><input type="checkbox" id="ativo" ${a.ativo ? 'checked' : ''}>
+        Estudante ativo na escola</label>
+        <p class="suave">Desmarque se o aluno foi transferido ou saiu. O histórico continua guardado.</p></div>`}
+      <button class="botao" type="submit">💾 Salvar</button>
+      <a class="botao secundario" href="${novo ? '#alunos' : '#aluno/' + a.id}">Cancelar</a>
+    </form>`;
+
+  $('#telefone').oninput = (ev) => {
+    const v = ev.target.value.replace(/\D/g, '').slice(0, 11);
+    ev.target.value = v.length > 6 ? `(${v.slice(0, 2)}) ${v.slice(2, v.length - 4)}-${v.slice(-4)}`
+      : v.length > 2 ? `(${v.slice(0, 2)}) ${v.slice(2)}` : v;
+  };
+  $('#cep').oninput = (ev) => {
+    const v = ev.target.value.replace(/\D/g, '').slice(0, 8);
+    ev.target.value = v.length > 5 ? `${v.slice(0, 5)}-${v.slice(5)}` : v;
+  };
+
+  $('#form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const btn = ev.submitter; btn.disabled = true;
+    try {
+      const dados = {};
+      ['nome', 'dig_ra', 'serie', 'responsavel', 'telefone', 'mae', 'pai', 'endereco', 'bairro', 'cep'].forEach((k) => { dados[k] = $('#' + k).value.trim(); });
+      dados.ra = $('#ra').value.replace(/\D/g, '');
+      dados.data_nascimento = $('#data_nascimento').value || null;
+      if (!dados.ra) throw new Error('Informe o RA (só números).');
+      if (!novo) dados.ativo = $('#ativo').checked;
+      let res;
+      if (novo) {
+        res = await sb.from('estudantes').insert({ ...dados, escola_id: estado.perfil.escola_id, ativo: true }).select('id').single();
+      } else {
+        res = await sb.from('estudantes').update(dados).eq('id', a.id).select('id').single();
+      }
+      if (res.error) {
+        if (res.error.code === '23505') throw new Error(`Já existe um estudante com o RA ${dados.ra}.`);
+        throw res.error;
+      }
+      aviso(novo ? 'Estudante cadastrado.' : 'Dados atualizados.');
+      location.hash = '#aluno/' + res.data.id;
+    } catch (e) {
+      aviso(traduzErro(e), true);
+    } finally { btn.disabled = false; }
+  };
 }
 
 // ------------------------------------------------------------------ importar
