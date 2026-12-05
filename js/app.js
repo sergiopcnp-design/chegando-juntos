@@ -2,6 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import * as XLSX from 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { lerLinhas } from './importacao.js';
+import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS } from './documentos.js';
 import { TIPOS, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia } from './ocorrencias.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -81,6 +82,8 @@ const rotas = {
   historico: telaHistorico,
   'editar-aluno': telaEditarAluno,
   'novo-aluno': () => telaEditarAluno(),
+  oficios: telaOficios,
+  'oficio-novo': telaOficioNovo,
 };
 
 async function rotear() {
@@ -180,7 +183,7 @@ async function telaInicio() {
       <a href="#importar"><span class="ic">📥</span><strong>Importar planilha</strong><small>Excel ou CSV</small></a>
       <a href="#registro"><span class="ic">📋</span><strong>Registro diário</strong><small>Atraso, saída, notificação</small></a>
       <a href="#historico"><span class="ic">🔎</span><strong>Histórico</strong><small>Ocorrências e totais</small></a>
-      <a class="desativado"><span class="ic">📝</span><strong>Ofícios</strong><small>Próxima etapa</small></a>
+      <a href="#oficios"><span class="ic">📝</span><strong>Ofícios</strong><small>Conselho Tutelar</small></a>
       ${souAdmin() ? `
       <a href="#escola"><span class="ic">🏫</span><strong>Dados da escola</strong><small>Cabeçalho, logo, diretor</small></a>
       <a href="#usuarios"><span class="ic">👥</span><strong>Usuários</strong><small>Quem pode acessar</small></a>` : ''}
@@ -232,6 +235,7 @@ async function telaAluno(id) {
       <p class="suave">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || 'sem série')}</p>
       <a class="botao" href="#registro/${a.id}">📋 Registrar ocorrência</a>
       <a class="botao secundario" href="#editar-aluno/${a.id}">✏️ Editar dados e contatos</a>
+      <a class="botao secundario" href="#oficio-novo/${a.id}">📝 Gerar ofício ao Conselho Tutelar</a>
       ${tel ? `<a class="botao secundario" href="tel:${tel}">📞 Ligar para o responsável</a>` : ''}
     </div>
     <div class="cartao">
@@ -494,6 +498,178 @@ async function telaEditarAluno(id) {
     } catch (e) {
       aviso(traduzErro(e), true);
     } finally { btn.disabled = false; }
+  };
+}
+
+// ------------------------------------------------------------------ ofícios
+const numeroOficio = (o) => `${String(o.numero).padStart(3, '0')}/${o.ano}`;
+
+async function logoDaEscola(escola) {
+  if (!escola.logo_path) return null;
+  try {
+    const { data } = await sb.storage.from('logos').download(escola.logo_path);
+    if (!data) return null;
+    const dataUrl = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(data); });
+    return { dataUrl, formato: data.type === 'image/png' ? 'PNG' : 'JPEG' };
+  } catch (_) { return null; }
+}
+
+function dadosDocumento(oficio) {
+  return {
+    numero: numeroOficio(oficio),
+    data: oficio.emitido_em,
+    conselho: oficio.conselho,
+    escola: oficio.dados.escola,
+    aluno: oficio.dados.aluno,
+    f: oficio.dados.f,
+  };
+}
+
+async function baixarOficio(oficio, tipo, botao) {
+  const txt = botao?.textContent;
+  if (botao) { botao.disabled = true; botao.textContent = 'Gerando…'; }
+  try {
+    const d = dadosDocumento(oficio);
+    d.logo = await logoDaEscola(estado.escola);
+    const blob = tipo === 'pdf' ? await gerarPDF(d) : await gerarWord(d);
+    baixar(blob, nomeArquivo(d, tipo === 'pdf' ? 'pdf' : 'docx'));
+  } catch (e) {
+    aviso(traduzErro(e), true);
+  } finally { if (botao) { botao.disabled = false; botao.textContent = txt; } }
+}
+
+async function telaOficios() {
+  telaCabecalho('Ofícios', true);
+  const { data, error } = await sb.from('oficios')
+    .select('id,ano,numero,conselho,dados,emitido_em,estudante_id')
+    .order('emitido_em', { ascending: false }).limit(200);
+  if (error) throw error;
+  $tela.innerHTML = `
+    <a class="botao" href="#oficio-novo" style="margin:0 0 14px">➕ Novo ofício</a>
+    <div class="cartao"><h2>Ofícios emitidos (${data.length})</h2>
+      ${data.length ? `<ul class="lista">${data.map((o, i) => `<li>
+        <div class="linha"><strong>Nº ${numeroOficio(o)}</strong><span class="detalhe">${new Date(o.emitido_em).toLocaleDateString('pt-BR')}</span></div>
+        <div class="nome" style="margin-top:4px"><a href="#aluno/${o.estudante_id}">${esc(o.dados.aluno?.nome)}</a></div>
+        <div class="detalhe">${esc(o.conselho)}</div>
+        <div class="duas" style="margin-top:8px">
+          <button class="botao secundario" style="margin:0;padding:10px" data-i="${i}" data-tipo="pdf">📄 PDF</button>
+          <button class="botao secundario" style="margin:0;padding:10px" data-i="${i}" data-tipo="word">📄 Word</button></div>
+      </li>`).join('')}</ul>` : '<p class="suave">Nenhum ofício emitido ainda.</p>'}
+    </div>`;
+  $tela.querySelectorAll('[data-tipo]').forEach((b) => { b.onclick = () => baixarOficio(data[b.dataset.i], b.dataset.tipo, b); });
+}
+
+async function telaOficioNovo(idAluno) {
+  telaCabecalho('Novo ofício', true);
+  let aluno = null;
+  if (idAluno) {
+    const { data } = await sb.from('estudantes').select('*').eq('id', idAluno).maybeSingle();
+    aluno = data;
+  }
+  const e = estado.escola;
+  const caixa = (id, rot) => `<label class="caixa" style="margin-top:8px"><input type="checkbox" id="${id}"> ${esc(rot)}</label>`;
+  const texto = (id, rot, ph = '') => `<label>${rot}<input id="${id}" placeholder="${esc(ph)}"></label>`;
+  const area = (id, rot) => `<label>${rot}<textarea id="${id}" rows="2"></textarea></label>`;
+  $tela.innerHTML = `
+    <div class="cartao">
+      <h2>1. Estudante</h2>
+      <div id="escolhido"></div>
+      <div id="buscaBox"><label>Buscar por nome ou RA<input id="busca" type="search" autocomplete="off"></label>
+        <ul class="lista" id="sugestoes"></ul></div>
+    </div>
+    <form id="form">
+      <div class="cartao">
+        <h2>2. Destino e motivo</h2>
+        <label>Conselho Tutelar<select id="conselho">${CONSELHOS.map((c) => `<option ${c === e.conselho_padrao ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+        ${caixa('evasao', 'Evasão escolar')}
+        ${caixa('faltas', 'Reiteração de faltas injustificadas')}
+      </div>
+      <div class="cartao">
+        <h2>3. Situação educacional</h2>
+        ${caixa('infantil', 'Infantil')}${caixa('fundamental', 'Fundamental')}${caixa('medio', 'Médio')}
+        ${texto('serie', 'Série / ano')}
+        ${texto('quantidadeFaltas', 'Quantidade total de faltas')}
+        ${texto('datasFaltas', 'Datas das faltas', 'Ex.: 10/05, 12/05')}
+        ${area('observacoesAluno', 'Observações sobre a vida escolar')}
+      </div>
+      <div class="cartao">
+        <h2>4. Providências e diagnóstico</h2>
+        ${PROVIDENCIAS.map(([k, rot]) => caixa(k, rot)).join('')}
+        ${area('situacaoFamiliar', 'Situação sociofamiliar e vulnerabilidades')}
+        ${area('motivosFaltas', 'Motivos alegados pelos responsáveis')}
+        ${area('encaminhamentos', 'Encaminhamentos internos ou para a rede')}
+        ${texto('retornoAluno', 'Data de retorno do aluno', 'dd/mm/aaaa')}
+        ${texto('dataConselho', 'Data de encaminhamento ao Conselho', 'dd/mm/aaaa')}
+        ${texto('outrosOrgaos', 'Data de encaminhamento a outros órgãos', 'dd/mm/aaaa')}
+      </div>
+      ${!e.diretor || !e.cabecalho ? `<div class="cartao"><p class="suave">⚠️ Cabeçalho ou diretor(a) da escola não preenchidos.
+        ${souAdmin() ? 'Complete em <a href="#escola">Dados da escola</a>.' : 'Peça ao administrador para completar.'}</p></div>` : ''}
+      <button class="botao" type="submit">💾 Emitir ofício e baixar PDF</button>
+      <p class="suave" style="text-align:center;margin-top:8px">O número é gerado na hora de emitir. O Word fica disponível na lista de ofícios.</p>
+    </form>`;
+
+  const escolher = async (a) => {
+    aluno = a;
+    $('#buscaBox').hidden = true;
+    $('#escolhido').innerHTML = `<div class="linha"><div><div class="nome">${esc(a.nome)}</div>
+      <div class="detalhe">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || '')}</div></div>
+      <button class="link" id="trocar">Trocar</button></div>`;
+    $('#trocar').onclick = () => { aluno = null; $('#escolhido').innerHTML = ''; $('#buscaBox').hidden = false; };
+    $('#serie').value = a.serie || '';
+    const { data: ocs } = await sb.from('ocorrencias').select('tipo,observacao,ocorrido_em').eq('estudante_id', a.id)
+      .in('tipo', ['Contato Inicial', '1ª Notificação', '2ª Notificação']).order('ocorrido_em');
+    if (ocs?.length && !$('#encaminhamentos').value) {
+      $('#encaminhamentos').value = ocs.map((o) => `${new Date(o.ocorrido_em).toLocaleDateString('pt-BR')} - ${o.tipo}${o.observacao ? ': ' + o.observacao : ''}`).join('\n');
+    }
+  };
+  let t;
+  $('#busca').oninput = () => {
+    clearTimeout(t);
+    t = setTimeout(async () => {
+      const termo = $('#busca').value.trim().replace(/[%,()]/g, ' ');
+      if (termo.length < 2) { $('#sugestoes').innerHTML = ''; return; }
+      const { data } = await sb.from('estudantes').select('*').or(`nome.ilike.%${termo}%,ra.ilike.%${termo}%`).order('nome').limit(8);
+      $('#sugestoes').innerHTML = (data || []).map((a, i) => `<li><button type="button" class="item" data-i="${i}"><div class="nome">${esc(a.nome)}</div>
+        <div class="detalhe">RA ${esc(a.ra)} · ${esc(a.serie || '')}</div></button></li>`).join('') || '<li class="suave">Nenhum estudante encontrado.</li>';
+      $tela.querySelectorAll('#sugestoes button.item').forEach((b) => { b.onclick = () => escolher(data[b.dataset.i]); });
+    }, 250);
+  };
+  if (aluno) await escolher(aluno);
+
+  $('#form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (!aluno) { aviso('Escolha o estudante.', true); return; }
+    if (!confirm('Emitir o ofício agora? Ele recebe um número oficial que não pode ser reutilizado.')) return;
+    const btn = ev.submitter; btn.disabled = true; btn.textContent = 'Emitindo…';
+    try {
+      const f = {};
+      ['evasao', 'faltas', 'infantil', 'fundamental', 'medio', ...PROVIDENCIAS.map(([k]) => k)].forEach((k) => { f[k] = $('#' + k).checked; });
+      ['serie', 'quantidadeFaltas', 'datasFaltas', 'observacoesAluno', 'situacaoFamiliar', 'motivosFaltas', 'encaminhamentos',
+        'retornoAluno', 'dataConselho', 'outrosOrgaos'].forEach((k) => { f[k] = $('#' + k).value.trim(); });
+      const ano = new Date().getFullYear();
+      const { data: numero, error: e1 } = await sb.rpc('proximo_numero_oficio', { p_ano: ano });
+      if (e1) throw e1;
+      const dados = {
+        f,
+        aluno: {
+          nome: aluno.nome, ra: aluno.ra, dig_ra: aluno.dig_ra, data_nascimento: dataBR(aluno.data_nascimento),
+          mae: aluno.mae, pai: aluno.pai, responsavel: aluno.responsavel, endereco: aluno.endereco,
+          bairro: aluno.bairro, cep: aluno.cep, telefone: aluno.telefone,
+        },
+        escola: { nome: e.nome, cabecalho: e.cabecalho, bairro: e.bairro, cep: e.cep, telefone: e.telefone, email: e.email, diretor: e.diretor },
+      };
+      const { data: oficio, error: e2 } = await sb.from('oficios').insert({
+        escola_id: estado.perfil.escola_id, estudante_id: aluno.id, ano, numero,
+        conselho: $('#conselho').value, dados, emitido_por: estado.usuario.id,
+      }).select().single();
+      if (e2) throw e2;
+      aviso(`Ofício Nº ${numeroOficio(oficio)} emitido.`);
+      await baixarOficio(oficio, 'pdf');
+      location.hash = '#oficios';
+    } catch (err) {
+      aviso(traduzErro(err), true);
+      btn.disabled = false; btn.textContent = '💾 Emitir ofício e baixar PDF';
+    }
   };
 }
 
