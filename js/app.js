@@ -565,9 +565,21 @@ async function telaOficios() {
         <div class="duas" style="margin-top:8px">
           <button class="botao secundario" style="margin:0;padding:10px" data-i="${i}" data-tipo="pdf">📄 PDF</button>
           <button class="botao secundario" style="margin:0;padding:10px" data-i="${i}" data-tipo="word">📄 Word</button></div>
+        ${souAdmin() ? `<button class="link" data-excluir="${i}" style="font-size:.85rem;color:var(--vermelho)">🗑️ Excluir ofício</button>` : ''}
       </li>`).join('')}</ul>` : '<p class="suave">Nenhum ofício emitido ainda.</p>'}
     </div>`;
   $tela.querySelectorAll('[data-tipo]').forEach((b) => { b.onclick = () => baixarOficio(data[b.dataset.i], b.dataset.tipo, b); });
+  $tela.querySelectorAll('[data-excluir]').forEach((b) => {
+    b.onclick = async () => {
+      const o = data[b.dataset.excluir];
+      if (!confirm(`Excluir o ofício Nº ${numeroOficio(o)} de ${o.dados.aluno?.nome || ''}? Não dá para desfazer.`)) return;
+      const { data: apagados, error } = await sb.from('oficios').delete().eq('id', o.id).select('id');
+      if (error) return aviso(traduzErro(error), true);
+      if (!apagados?.length) return aviso('Não foi possível excluir. Falta liberar a exclusão no banco (SQL).', true);
+      aviso(`Ofício Nº ${numeroOficio(o)} excluído.`);
+      telaOficios();
+    };
+  });
 }
 
 async function telaOficioNovo(idAluno) {

@@ -249,6 +249,9 @@ create policy oficios_ler on public.oficios for select to authenticated
 drop policy if exists oficios_inserir on public.oficios;
 create policy oficios_inserir on public.oficios for insert to authenticated
   with check (escola_id = public.minha_escola() and emitido_por = auth.uid());
+drop policy if exists oficios_apagar on public.oficios;
+create policy oficios_apagar on public.oficios for delete to authenticated
+  using (escola_id = public.minha_escola() and public.sou_admin());
 -- oficio_sequencia: sem políticas = só a função proximo_numero_oficio mexe nela.
 
 -- ---------------------------------------------------------------------
