@@ -241,3 +241,78 @@ export function baixar(blob, nome) {
     try { await navigator.share({ files: [arquivo], title: nome }); } catch (_) { /* cancelado */ }
   });
 }
+
+// ------------------------------------------------------------------ Relatório bimestral
+// d = { titulo, periodo: {de, ate} (AAAA-MM-DD), serie, escola, alunos: [{ ...estudante, ocorrencias: [{tipo, observacao, ocorrido_em}] }] }
+export async function gerarRelatorioBimestral(d) {
+  await carregarScript(LIBS.jspdf);
+  await carregarScript(LIBS.autotable);
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+  const br = (iso) => (iso ? iso.slice(0, 10).split('-').reverse().join('/') : '');
+  const dh = (iso) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const azul = [15, 76, 129];
+
+  const cabecalho = () => {
+    doc.setFillColor(...azul); doc.rect(0, 0, 210, 14, 'F');
+    doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(12);
+    doc.text(d.titulo.toUpperCase(), 15, 9.5);
+    doc.setTextColor(0, 0, 0);
+  };
+  cabecalho();
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
+  doc.text(doc.splitTextToSize(d.escola.cabecalho || d.escola.nome || '', 180), 15, 23);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  doc.text(`Período: ${br(d.periodo.de)} a ${br(d.periodo.ate)}${d.serie ? '   ·   Turma: ' + d.serie : '   ·   Todas as turmas'}`, 15, 31);
+  doc.text(`Emitido em ${new Date().toLocaleString('pt-BR')}`, 15, 36);
+
+  // Resumo
+  const tipos = ['Entrada Atrasada', 'Saída Antecipada', 'Contato Inicial', '1ª Notificação', '2ª Notificação'];
+  const todas = d.alunos.flatMap((a) => a.ocorrencias);
+  doc.autoTable({
+    startY: 41,
+    head: [[{ content: `RESUMO: ${d.alunos.length} aluno(s) com ocorrências, ${todas.length} ocorrência(s)`, colSpan: 2 }]],
+    body: tipos.map((t) => [t, String(todas.filter((o) => o.tipo === t).length)]),
+    theme: 'grid', headStyles: { fillColor: azul, fontSize: 9 }, styles: { fontSize: 9 },
+    columnStyles: { 1: { halign: 'center', cellWidth: 30 } }, tableWidth: 110,
+  });
+
+  if (!d.alunos.length) {
+    doc.setFontSize(11);
+    doc.text('Nenhuma ocorrência registrada no período.', 15, doc.lastAutoTable.finalY + 12);
+  }
+
+  d.alunos.forEach((a, i) => {
+    let y = doc.lastAutoTable.finalY + 10;
+    if (y > 240) { doc.addPage(); y = 24; }
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
+    doc.text(`${i + 1}. ${a.nome}`, 15, y);
+    doc.autoTable({
+      startY: y + 3,
+      body: [
+        ['RA:', `${a.ra || ''}${a.dig_ra ? '-' + a.dig_ra : ''}`, 'Turma:', a.serie || '-'],
+        ['Nascimento:', br(a.data_nascimento) || '-', 'Responsável:', a.responsavel || '-'],
+        ['Telefone:', a.telefone || '-', 'Mãe:', a.mae || '-'],
+      ],
+      theme: 'plain', styles: { fontSize: 8.5, cellPadding: 1.2 }, margin: { top: 20 },
+      columnStyles: { 0: { fontStyle: 'bold', cellWidth: 24 }, 1: { cellWidth: 60 }, 2: { fontStyle: 'bold', cellWidth: 24 } },
+    });
+    doc.autoTable({
+      startY: doc.lastAutoTable.finalY + 1,
+      head: [['Data / hora', 'Ocorrência', 'Observação']],
+      body: a.ocorrencias.map((o) => [dh(o.ocorrido_em), o.tipo, o.observacao || '-']),
+      theme: 'striped', headStyles: { fillColor: azul, fontSize: 8.5 }, styles: { fontSize: 8.5 },
+      columnStyles: { 0: { cellWidth: 32 }, 1: { cellWidth: 34 } },
+      margin: { top: 20 },
+    });
+  });
+
+  const n = doc.getNumberOfPages();
+  for (let p = 1; p <= n; p++) {
+    doc.setPage(p);
+    if (p > 1) cabecalho();
+    doc.setFontSize(8); doc.setTextColor(120);
+    doc.text(`Página ${p} de ${n}`, 195, 290, { align: 'right' });
+  }
+  return doc.output('blob');
+}

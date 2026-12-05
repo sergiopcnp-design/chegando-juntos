@@ -2,7 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import * as XLSX from 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { lerLinhas, prepararGravacao, normalizarRA } from './importacao.js';
-import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS } from './documentos.js';
+import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS, gerarRelatorioBimestral } from './documentos.js';
 import { TIPOS, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia } from './ocorrencias.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -91,6 +91,7 @@ const rotas = {
   oficios: telaOficios,
   'oficio-novo': telaOficioNovo,
   backup: telaBackup,
+  relatorios: telaRelatorios,
 };
 
 async function rotear() {
@@ -191,6 +192,7 @@ async function telaInicio() {
       <a href="#registro"><span class="ic">📋</span><strong>Registro diário</strong><small>Atraso, saída, notificação</small></a>
       <a href="#historico"><span class="ic">🔎</span><strong>Histórico</strong><small>Ocorrências e totais</small></a>
       <a href="#oficios"><span class="ic">📝</span><strong>Ofícios</strong><small>Conselho Tutelar</small></a>
+      <a href="#relatorios"><span class="ic">📊</span><strong>Relatórios</strong><small>Bimestral em PDF</small></a>
       ${souAdmin() ? `
       <a href="#escola"><span class="ic">🏫</span><strong>Dados da escola</strong><small>Cabeçalho, logo, diretor</small></a>
       <a href="#usuarios"><span class="ic">👥</span><strong>Usuários</strong><small>Quem pode acessar</small></a>
@@ -805,6 +807,74 @@ async function telaBackup() {
     const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
     baixar(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Backup_ChegandoJuntos_${hoje()}.xlsx`);
   });
+}
+
+// ------------------------------------------------------------------ relatórios
+// Datas sugeridas para cada bimestre (podem ser ajustadas na tela conforme o calendário da escola)
+function datasBimestre(n, ano) {
+  const p = { 1: ['02-01', '04-30'], 2: ['05-01', '07-15'], 3: ['07-16', '09-30'], 4: ['10-01', '12-31'] }[n];
+  return { de: `${ano}-${p[0]}`, ate: `${ano}-${p[1]}` };
+}
+
+async function telaRelatorios() {
+  telaCabecalho('Relatórios', true);
+  const hoje = new Date();
+  const ano = hoje.getFullYear();
+  const mes = hoje.getMonth() + 1;
+  const atual = mes <= 4 ? 1 : mes <= 7 ? 2 : mes <= 9 ? 3 : 4;
+  const ini = datasBimestre(atual, ano);
+  $tela.innerHTML = `
+    <form class="cartao" id="form">
+      <h2>Relatório bimestral</h2>
+      <p class="suave">Ficha de cada aluno que teve ocorrência no período, com as ocorrências e as datas.</p>
+      <label>Bimestre<select id="bim">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${n === atual ? 'selected' : ''}>${n}º bimestre de ${ano}</option>`).join('')}</select></label>
+      <div class="duas"><label>De<input type="date" id="de" value="${ini.de}" required></label>
+        <label>Até<input type="date" id="ate" value="${ini.ate}" required></label></div>
+      <p class="suave">As datas são uma sugestão. Ajuste conforme o calendário da escola.</p>
+      <label>Turma (opcional)<input id="serie" placeholder="Todas as turmas" autocomplete="off"></label>
+      <label>Tipos de ocorrência</label>
+      ${TIPOS.map((t) => `<label class="caixa" style="margin-top:6px"><input type="checkbox" class="tipo" value="${esc(t)}" checked> ${esc(t)}</label>`).join('')}
+      <button class="botao" type="submit">📄 Gerar relatório em PDF</button>
+    </form>`;
+  $('#bim').onchange = () => { const d = datasBimestre(Number($('#bim').value), ano); $('#de').value = d.de; $('#ate').value = d.ate; };
+
+  $('#form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const btn = ev.submitter; const txt = btn.textContent; btn.disabled = true; btn.textContent = 'Gerando…';
+    try {
+      const tipos = [...$tela.querySelectorAll('.tipo:checked')].map((c) => c.value);
+      if (!tipos.length) throw new Error('Marque pelo menos um tipo de ocorrência.');
+      const serie = $('#serie').value.trim().replace(/[%,()]/g, ' ');
+      const ocorrencias = [];
+      for (let de = 0; ; de += 1000) {
+        let q = sb.from('ocorrencias')
+          .select('tipo,observacao,ocorrido_em,estudante_id,estudantes!inner(id,nome,ra,dig_ra,serie,data_nascimento,responsavel,telefone,mae)')
+          .gte('ocorrido_em', inicioDoDia($('#de').value)).lte('ocorrido_em', fimDoDia($('#ate').value))
+          .in('tipo', tipos).order('ocorrido_em').range(de, de + 999);
+        if (serie) q = q.ilike('estudantes.serie', `%${serie}%`);
+        const { data, error } = await q;
+        if (error) throw error;
+        ocorrencias.push(...data);
+        if (data.length < 1000) break;
+      }
+      const porAluno = new Map();
+      for (const o of ocorrencias) {
+        if (!porAluno.has(o.estudante_id)) porAluno.set(o.estudante_id, { ...o.estudantes, ocorrencias: [] });
+        porAluno.get(o.estudante_id).ocorrencias.push(o);
+      }
+      const alunos = [...porAluno.values()].sort((a, b) => (a.serie || '').localeCompare(b.serie || '') || a.nome.localeCompare(b.nome));
+      const bim = $('#bim').value;
+      const blob = await gerarRelatorioBimestral({
+        titulo: `Relatório bimestral de ocorrências - ${bim}º bimestre`,
+        periodo: { de: $('#de').value, ate: $('#ate').value },
+        serie, escola: estado.escola, alunos,
+      });
+      baixar(blob, `Relatorio_${bim}o_bimestre_${ano}${serie ? '_' + serie.replace(/[^\w]+/g, '') : ''}.pdf`);
+      if (!alunos.length) aviso('Nenhuma ocorrência no período. O PDF saiu só com o resumo.');
+    } catch (e) {
+      aviso(traduzErro(e), true);
+    } finally { btn.disabled = false; btn.textContent = txt; }
+  };
 }
 
 // ------------------------------------------------------------------ importar
