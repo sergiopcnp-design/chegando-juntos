@@ -1,11 +1,25 @@
 // Regras das ocorrências (funções puras, testáveis fora do navegador)
 
-export const TIPOS = ['Entrada Atrasada', 'Saída Antecipada', 'Contato Inicial', '1ª Notificação', '2ª Notificação'];
+export const TIPOS_FREQUENCIA = ['Entrada Atrasada', 'Saída Antecipada', 'Contato Inicial', '1ª Notificação', '2ª Notificação'];
+export const TIPOS_SALA = ['Indisciplina / conversa excessiva', 'Desrespeito ou agressão verbal', 'Agressão física',
+  'Uso de celular', 'Sem material ou tarefa', 'Saída da sala sem autorização', 'Dano ao patrimônio', 'Outro (sala de aula)'];
+export const TIPOS = [...TIPOS_FREQUENCIA, ...TIPOS_SALA];
+export const ehSala = (tipo) => TIPOS_SALA.includes(tipo);
+
+// <select> com os tipos agrupados
+export function opcoesTipos(tipos = TIPOS) {
+  const grupo = (rot, lista) => {
+    const l = lista.filter((t) => tipos.includes(t));
+    return l.length ? `<optgroup label="${rot}">${l.map((t) => `<option>${t}</option>`).join('')}</optgroup>` : '';
+  };
+  return grupo('Frequência e busca ativa', TIPOS_FREQUENCIA) + grupo('Sala de aula', TIPOS_SALA);
+}
 
 export const GRUPOS = [
   { nome: 'Entradas atrasadas', cor: '#2b6cb0', tipos: ['Entrada Atrasada'] },
   { nome: 'Saídas antecipadas', cor: '#dd6b20', tipos: ['Saída Antecipada'] },
   { nome: 'Ações de busca ativa', cor: '#e53e3e', tipos: ['Contato Inicial', '1ª Notificação', '2ª Notificação'] },
+  { nome: 'Sala de aula', cor: '#6b46c1', tipos: TIPOS_SALA },
 ];
 
 export function contarPorTipo(ocorrencias) {
@@ -16,6 +30,9 @@ export function contarPorTipo(ocorrencias) {
 export function mensagemWhats(tipo, nomeAluno) {
   if (tipo === 'Entrada Atrasada') {
     return `Prezada família,\n\nInformamos que o(a) estudante *${nomeAluno}* registrou entrada atrasada na unidade escolar hoje.\n\nA assiduidade é fundamental para o sucesso pedagógico.\n\nAtenciosamente,\nEquipe de Gestão Escolar.`;
+  }
+  if (TIPOS_SALA.includes(tipo)) {
+    return `Prezada família,\n\nInformamos que o(a) estudante *${nomeAluno}* teve hoje um registro de ocorrência em sala de aula (${tipo}).\n\nSolicitamos que entrem em contato com a escola para conversarmos.\n\nAtenciosamente,\nEquipe de Gestão Escolar.`;
   }
   if (tipo === 'Saída Antecipada') {
     return `Prezada família,\n\nInformamos que o(a) estudante *${nomeAluno}* retirou-se antecipadamente da escola na data de hoje.\n\nAtenciosamente,\nEquipe Escolar.`;

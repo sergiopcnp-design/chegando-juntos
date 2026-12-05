@@ -267,8 +267,10 @@ export async function gerarRelatorioBimestral(d) {
   doc.text(`Emitido em ${new Date().toLocaleString('pt-BR')}`, 15, 36);
 
   // Resumo
-  const tipos = ['Entrada Atrasada', 'Saída Antecipada', 'Contato Inicial', '1ª Notificação', '2ª Notificação'];
   const todas = d.alunos.flatMap((a) => a.ocorrencias);
+  const selecionados = d.tipos || [...new Set(todas.map((o) => o.tipo))];
+  const comRegistro = selecionados.filter((t) => todas.some((o) => o.tipo === t));
+  const tipos = comRegistro.length ? comRegistro : selecionados;
   doc.autoTable({
     startY: 41,
     head: [[{ content: `RESUMO: ${d.alunos.length} aluno(s) com ocorrências, ${todas.length} ocorrência(s)`, colSpan: 2 }]],
@@ -300,7 +302,7 @@ export async function gerarRelatorioBimestral(d) {
     doc.autoTable({
       startY: doc.lastAutoTable.finalY + 1,
       head: [['Data / hora', 'Ocorrência', 'Observação']],
-      body: a.ocorrencias.map((o) => [dh(o.ocorrido_em), o.tipo, o.observacao || '-']),
+      body: a.ocorrencias.map((o) => [dh(o.ocorrido_em), o.tipo + (o.disciplina ? `\n(${o.disciplina})` : ''), o.observacao || '-']),
       theme: 'striped', headStyles: { fillColor: azul, fontSize: 8.5 }, styles: { fontSize: 8.5 },
       columnStyles: { 0: { cellWidth: 32 }, 1: { cellWidth: 34 } },
       margin: { top: 20 },

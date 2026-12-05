@@ -3,7 +3,7 @@ import * as XLSX from 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { lerLinhas, prepararGravacao, normalizarRA } from './importacao.js';
 import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS, gerarRelatorioBimestral } from './documentos.js';
-import { TIPOS, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia } from './ocorrencias.js';
+import { TIPOS, TIPOS_SALA, opcoesTipos, ehSala, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia } from './ocorrencias.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -14,6 +14,8 @@ const $tela = document.getElementById('tela');
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (sel) => $tela.querySelector(sel);
 const souAdmin = () => estado.perfil?.papel === 'admin';
+const souProfessor = () => estado.perfil?.papel === 'professor';
+const NOMES_PAPEL = { admin: 'Administrador', operador: 'Operador', professor: 'Professor' };
 
 function aviso(msg, erro = false) {
   const el = document.getElementById('aviso');
@@ -91,6 +93,7 @@ const rotas = {
   oficios: telaOficios,
   'oficio-novo': telaOficioNovo,
   backup: telaBackup,
+  minhas: telaMinhas,
   relatorios: telaRelatorios,
 };
 
@@ -98,7 +101,8 @@ async function rotear() {
   const [nome, param] = (location.hash.slice(1) || 'inicio').split('/');
   if (!estado.usuario) return telaEntrar();
   if (!estado.perfil) return telaSemAcesso();
-  const fn = rotas[nome] || telaInicio;
+  const liberadasProfessor = ['inicio', 'registro', 'minhas'];
+  const fn = (souProfessor() && !liberadasProfessor.includes(nome)) ? telaInicio : (rotas[nome] || telaInicio);
   try {
     await fn(param ? decodeURIComponent(param) : undefined);
   } catch (e) {
@@ -181,6 +185,16 @@ function telaNovaSenha() {
 // ------------------------------------------------------------------ início
 async function telaInicio() {
   telaCabecalho('Chegando Juntos', false);
+  if (souProfessor()) {
+    $tela.innerHTML = `
+      <div class="cartao"><p>Olá${estado.perfil.nome ? ', ' + esc(estado.perfil.nome) : ''}!</p>
+        <p class="suave">Registre aqui as ocorrências de sala de aula. A gestão da escola acompanha os registros.</p></div>
+      <nav class="menu">
+        <a href="#registro"><span class="ic">📋</span><strong>Registrar ocorrência</strong><small>Sala de aula</small></a>
+        <a href="#minhas"><span class="ic">🗂️</span><strong>Meus registros</strong><small>O que eu registrei</small></a>
+      </nav>`;
+    return;
+  }
   const { count } = await sb.from('estudantes').select('id', { count: 'exact', head: true }).eq('ativo', true);
   $tela.innerHTML = `
     <div class="cartao">
@@ -189,7 +203,7 @@ async function telaInicio() {
     <nav class="menu">
       <a href="#alunos"><span class="ic">🧑‍🎓</span><strong>Estudantes</strong><small>Buscar e ver a ficha</small></a>
       <a href="#importar"><span class="ic">📥</span><strong>Importar planilha</strong><small>Excel ou CSV</small></a>
-      <a href="#registro"><span class="ic">📋</span><strong>Registro diário</strong><small>Atraso, saída, notificação</small></a>
+      <a href="#registro"><span class="ic">📋</span><strong>Registro diário</strong><small>Atraso, saída, sala de aula</small></a>
       <a href="#historico"><span class="ic">🔎</span><strong>Histórico</strong><small>Ocorrências e totais</small></a>
       <a href="#oficios"><span class="ic">📝</span><strong>Ofícios</strong><small>Conselho Tutelar</small></a>
       <a href="#relatorios"><span class="ic">📊</span><strong>Relatórios</strong><small>Bimestral em PDF</small></a>
@@ -234,9 +248,10 @@ async function telaAluno(id) {
   telaCabecalho('Ficha do estudante', true);
   const [{ data: a, error }, { data: ocs, error: e2 }] = await Promise.all([
     sb.from('estudantes').select('*').eq('id', id).single(),
-    sb.from('ocorrencias').select('id,tipo,observacao,ocorrido_em').eq('estudante_id', id).order('ocorrido_em', { ascending: false }),
+    sb.from('ocorrencias').select('id,tipo,observacao,disciplina,ocorrido_em,registrado_por').eq('estudante_id', id).order('ocorrido_em', { ascending: false }),
   ]);
   if (error || e2) throw error || e2;
+  await carregarNomes();
   const campo = (rotulo, valor) => `<dt>${rotulo}</dt><dd>${esc(valor) || '—'}</dd>`;
   const tel = (a.telefone || '').replace(/\D/g, '');
   $tela.innerHTML = `
@@ -283,13 +298,27 @@ function dataHora(iso) {
   return new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+async function carregarNomes() {
+  if (!estado.nomes) {
+    const { data } = await sb.rpc('nomes_usuarios');
+    estado.nomes = Object.fromEntries((data || []).map((u) => [u.id, u]));
+  }
+  return estado.nomes;
+}
+
+function quemRegistrou(o) {
+  const u = estado.nomes?.[o.registrado_por];
+  return u ? ` · por ${esc(u.nome)}${u.papel === 'professor' ? ' (prof.)' : ''}` : '';
+}
+
 function listaOcorrencias(ocs, comAluno) {
   if (!ocs.length) return '<p class="suave">Nenhuma ocorrência registrada.</p>';
   return `<ul class="lista">${ocs.map((o) => `<li>
     <div class="linha"><span class="etiqueta ${o.tipo.includes('Notificação') || o.tipo === 'Contato Inicial' ? 'vermelha' : ''}">${esc(o.tipo)}</span>
-      <span class="detalhe">${dataHora(o.ocorrido_em)}</span></div>
+      <span class="detalhe">${dataHora(o.ocorrido_em)}${quemRegistrou(o)}</span></div>
     ${comAluno && o.estudantes ? `<div class="nome" style="margin-top:6px"><a href="#aluno/${o.estudante_id}">${esc(o.estudantes.nome)}</a>
       <span class="detalhe"> · ${esc(o.estudantes.serie || '')}</span></div>` : ''}
+    ${o.disciplina ? `<div class="detalhe" style="margin-top:4px">📚 ${esc(o.disciplina)}</div>` : ''}
     ${o.observacao ? `<div class="detalhe" style="margin-top:4px">${esc(o.observacao)}</div>` : ''}
     ${souAdmin() ? `<button class="link" data-apagar="${o.id}" style="font-size:.8rem;padding:4px 0">Apagar</button>` : ''}
   </li>`).join('')}</ul>`;
@@ -309,9 +338,9 @@ function ligarApagar(recarregar) {
 
 // ------------------------------------------------------------------ registro diário
 async function telaRegistro(idAluno) {
-  telaCabecalho('Registro diário', true);
+  telaCabecalho(souProfessor() ? 'Ocorrência de sala de aula' : 'Registro diário', true);
   let aluno = null;
-  if (idAluno) {
+  if (idAluno && !souProfessor()) {
     const { data } = await sb.from('estudantes').select('id,nome,ra,dig_ra,serie,telefone,responsavel').eq('id', idAluno).maybeSingle();
     aluno = data;
   }
@@ -322,9 +351,10 @@ async function telaRegistro(idAluno) {
       <div id="escolhido"></div>
     </div>
     <form class="cartao" id="form" hidden>
-      <label>Tipo de registro<select id="tipo">${TIPOS.map((t) => `<option>${esc(t)}</option>`).join('')}</select></label>
+      <label>Tipo de registro<select id="tipo">${opcoesTipos(souProfessor() ? TIPOS_SALA : TIPOS)}</select></label>
+      <label id="discBox" ${souProfessor() ? '' : 'hidden'}>Aula / disciplina<input id="disciplina" placeholder="Ex.: Matemática, 3ª aula" autocomplete="off"></label>
       <label>Data e hora<input type="datetime-local" id="quando" value="${agoraLocal()}" required></label>
-      <label>Ações realizadas pela escola<textarea id="obs" rows="3" placeholder="Descreva o que aconteceu e o que foi feito"></textarea></label>
+      <label>${souProfessor() ? 'O que aconteceu' : 'Ações realizadas pela escola'}<textarea id="obs" rows="3" placeholder="Descreva o que aconteceu e o que foi feito"></textarea></label>
       <button class="botao" type="submit">💾 Salvar registro</button>
     </form>
     <div id="depois"></div>`;
@@ -335,7 +365,7 @@ async function telaRegistro(idAluno) {
     $('#sugestoes').innerHTML = '';
     $('#escolhido').innerHTML = `<div class="linha" style="margin-top:12px"><div>
         <div class="nome">${esc(a.nome)}</div>
-        <div class="detalhe">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || '')} · ${esc(a.telefone || 'sem telefone')}</div></div>
+        <div class="detalhe">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || '')}${souProfessor() ? '' : ' · ' + esc(a.telefone || 'sem telefone')}</div></div>
       <button class="link" id="trocar">Trocar</button></div>`;
     $('#trocar').onclick = () => { aluno = null; $('#escolhido').innerHTML = ''; $('#form').hidden = true; $('#busca').focus(); };
     $('#form').hidden = false;
@@ -348,8 +378,10 @@ async function telaRegistro(idAluno) {
     t = setTimeout(async () => {
       const termo = limparBusca($('#busca').value);
       if (termo.length < 2) { $('#sugestoes').innerHTML = ''; return; }
-      const { data, error } = await sb.from('estudantes').select('id,nome,ra,dig_ra,serie,telefone,responsavel')
-        .eq('ativo', true).or(`nome.ilike.%${termo}%,ra.ilike.%${termo}%`).order('nome').limit(8);
+      const { data, error } = souProfessor()
+        ? await sb.rpc('buscar_alunos', { termo })
+        : await sb.from('estudantes').select('id,nome,ra,dig_ra,serie,telefone,responsavel')
+          .eq('ativo', true).or(`nome.ilike.%${termo}%,ra.ilike.%${termo}%`).order('nome').limit(8);
       if (error) return aviso(traduzErro(error), true);
       $('#sugestoes').innerHTML = data.length
         ? data.map((a, i) => `<li><button class="item" data-i="${i}"><div class="nome">${esc(a.nome)}</div>
@@ -370,11 +402,21 @@ async function telaRegistro(idAluno) {
         estudante_id: aluno.id,
         tipo,
         observacao: $('#obs').value.trim() || null,
+        disciplina: ehSala(tipo) ? ($('#disciplina').value.trim() || null) : null,
         ocorrido_em: new Date($('#quando').value).toISOString(),
         registrado_por: estado.usuario.id,
       });
       if (error) throw error;
       aviso('✅ Ocorrência registrada.');
+      if (souProfessor()) {
+        $('#form').hidden = true;
+        $('#depois').innerHTML = `<div class="cartao"><p><strong>${esc(tipo)}</strong> registrada para ${esc(aluno.nome)}.</p>
+          <button class="botao" id="outro">Registrar outra ocorrência</button>
+          <a class="botao secundario" href="#minhas">Ver meus registros</a></div>`;
+        $('#outro').onclick = () => telaRegistro();
+        $('#obs').value = '';
+        return;
+      }
       const link = linkWhats(aluno.telefone, mensagemWhats(tipo, aluno.nome));
       $('#form').hidden = true;
       $('#depois').innerHTML = `<div class="cartao">
@@ -390,7 +432,22 @@ async function telaRegistro(idAluno) {
     } finally { btn.disabled = false; }
   };
 
+  $('#tipo').onchange = () => { $('#discBox').hidden = !ehSala($('#tipo').value); };
   if (aluno) escolher(aluno); else $('#busca').focus();
+}
+
+// ------------------------------------------------------------------ meus registros (professor)
+async function telaMinhas() {
+  telaCabecalho('Meus registros', true);
+  const { data, error } = await sb.rpc('minhas_ocorrencias', { limite: 200 });
+  if (error) throw error;
+  $tela.innerHTML = `<a class="botao" href="#registro" style="margin:0 0 14px">📋 Registrar ocorrência</a>
+    <div class="cartao"><h2>Últimos registros (${data.length})</h2>
+    ${data.length ? `<ul class="lista">${data.map((o) => `<li>
+      <div class="linha"><span class="etiqueta">${esc(o.tipo)}</span><span class="detalhe">${dataHora(o.ocorrido_em)}</span></div>
+      <div class="nome" style="margin-top:6px">${esc(o.nome)} <span class="detalhe">· ${esc(o.serie || '')}${o.disciplina ? ' · ' + esc(o.disciplina) : ''}</span></div>
+      ${o.observacao ? `<div class="detalhe" style="margin-top:4px">${esc(o.observacao)}</div>` : ''}</li>`).join('')}</ul>`
+      : '<p class="suave">Você ainda não registrou ocorrências.</p>'}</div>`;
 }
 
 // ------------------------------------------------------------------ histórico
@@ -403,18 +460,19 @@ async function telaHistorico() {
     <form class="cartao" id="filtros">
       <label>Nome do estudante<input id="fNome" type="search" autocomplete="off"></label>
       <label>Série<input id="fSerie" type="search" placeholder="Ex.: 9°A" autocomplete="off"></label>
-      <label>Tipo<select id="fTipo"><option value="">Todos</option>${TIPOS.map((t) => `<option>${esc(t)}</option>`).join('')}</select></label>
+      <label>Tipo<select id="fTipo"><option value="">Todos</option>${opcoesTipos()}</select></label>
       <div class="duas"><label>De<input type="date" id="fDe" value="${iso(trintaDias)}"></label>
         <label>Até<input type="date" id="fAte" value="${iso(hoje)}"></label></div>
       <button class="botao" type="submit">Pesquisar</button>
     </form>
     <div id="resultado"></div>`;
 
+  await carregarNomes();
   const pesquisar = async () => {
     const nome = $('#fNome').value.trim().replace(/[%,()]/g, ' ');
     const serie = $('#fSerie').value.trim().replace(/[%,()]/g, ' ');
     let q = sb.from('ocorrencias')
-      .select('id,tipo,observacao,ocorrido_em,estudante_id,estudantes!inner(nome,serie,ra)')
+      .select('id,tipo,observacao,disciplina,ocorrido_em,registrado_por,estudante_id,estudantes!inner(nome,serie,ra)')
       .order('ocorrido_em', { ascending: false }).limit(500);
     if (nome) q = q.ilike('estudantes.nome', `%${nome}%`);
     if (serie) q = q.ilike('estudantes.serie', `%${serie}%`);
@@ -848,7 +906,7 @@ async function telaRelatorios() {
       const ocorrencias = [];
       for (let de = 0; ; de += 1000) {
         let q = sb.from('ocorrencias')
-          .select('tipo,observacao,ocorrido_em,estudante_id,estudantes!inner(id,nome,ra,dig_ra,serie,data_nascimento,responsavel,telefone,mae)')
+          .select('tipo,observacao,disciplina,ocorrido_em,estudante_id,estudantes!inner(id,nome,ra,dig_ra,serie,data_nascimento,responsavel,telefone,mae)')
           .gte('ocorrido_em', inicioDoDia($('#de').value)).lte('ocorrido_em', fimDoDia($('#ate').value))
           .in('tipo', tipos).order('ocorrido_em').range(de, de + 999);
         if (serie) q = q.ilike('estudantes.serie', `%${serie}%`);
@@ -867,7 +925,7 @@ async function telaRelatorios() {
       const blob = await gerarRelatorioBimestral({
         titulo: `Relatório bimestral de ocorrências - ${bim}º bimestre`,
         periodo: { de: $('#de').value, ate: $('#ate').value },
-        serie, escola: estado.escola, alunos,
+        serie, escola: estado.escola, alunos, tipos,
       });
       baixar(blob, `Relatorio_${bim}o_bimestre_${ano}${serie ? '_' + serie.replace(/[^\w]+/g, '') : ''}.pdf`);
       if (!alunos.length) aviso('Nenhuma ocorrência no período. O PDF saiu só com o resumo.');
@@ -1057,12 +1115,13 @@ async function telaUsuarios() {
       <label>Nome<input id="nome" required></label>
       <label>E-mail<input id="email" type="email" required></label>
       <label>Papel<select id="papel"><option value="operador">Operador (registra e consulta)</option>
+        <option value="professor">Professor (só registra ocorrências de sala de aula)</option>
         <option value="admin">Administrador (também gerencia escola e usuários)</option></select></label>
       <button class="botao" type="submit">Autorizar</button>
     </form>
     <div class="cartao"><h2>Com acesso</h2><ul class="lista">
       ${perfis.map((p) => `<li class="linha"><div><div class="nome">${esc(p.nome || p.email)}</div>
-        <div class="detalhe">${esc(p.email)} · ${p.papel === 'admin' ? 'Administrador' : 'Operador'}</div></div>
+        <div class="detalhe">${esc(p.email)} · ${NOMES_PAPEL[p.papel] || p.papel}</div></div>
         ${p.id === estado.usuario.id ? '<span class="etiqueta verde">você</span>'
           : `<button class="botao ${p.ativo ? 'secundario' : ''}" style="width:auto;margin:0;padding:8px 12px" data-perfil="${p.id}" data-ativo="${p.ativo}">
               ${p.ativo ? 'Bloquear' : 'Liberar'}</button>`}</li>`).join('')}

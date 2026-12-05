@@ -1,6 +1,6 @@
 // Service worker simples: permite instalar o app e guarda as telas para abrir mais rápido.
 // Os dados sempre vêm da internet (o app funciona online).
-const CACHE = 'cj-v11';
+const CACHE = 'cj-v12';
 const ARQUIVOS = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/importacao.js', 'js/ocorrencias.js', 'js/documentos.js', 'js/config.js', 'manifest.webmanifest', 'icons/icone-192.png'];
 
 self.addEventListener('install', (e) => {
