@@ -2,7 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import * as XLSX from 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { lerLinhas, prepararGravacao, normalizarRA } from './importacao.js';
-import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS, gerarRelatorioBimestral } from './documentos.js';
+import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS, gerarRelatorioBimestral, gerarRelatorioIndividual } from './documentos.js';
 import { TIPOS, TIPOS_SALA, opcoesTipos, ehSala, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia, proximaTurma } from './ocorrencias.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -99,6 +99,7 @@ const rotas = {
   perfil: telaPerfil,
   encaminhamentos: telaEncaminhamentos,
   relatorios: telaRelatorios,
+  'relatorio-aluno': telaRelatorioAluno,
 };
 
 async function rotear() {
@@ -106,7 +107,7 @@ async function rotear() {
   if (!estado.usuario) return telaEntrar();
   if (!estado.perfil) return telaSemAcesso();
   if (nome === 'encaminhamentos' && !souGestor()) { location.hash = '#inicio'; return; }
-  const liberadasProfessor = ['inicio', 'registro', 'minhas', 'perfil'];
+  const liberadasProfessor = ['inicio', 'registro', 'minhas', 'perfil', 'relatorio-aluno'];
   if (souProfessor() && estado.perfil.perfil_completo === false && nome !== 'perfil') { location.hash = '#perfil'; return; }
   const fn = (souProfessor() && !liberadasProfessor.includes(nome)) ? telaInicio : (rotas[nome] || telaInicio);
   try {
@@ -198,6 +199,7 @@ async function telaInicio() {
       <nav class="menu">
         <a href="#registro"><span class="ic">📋</span><strong>Registrar ocorrência</strong><small>Sala de aula</small></a>
         <a href="#minhas"><span class="ic">🗂️</span><strong>Meus registros</strong><small>O que eu registrei</small></a>
+        <a href="#relatorio-aluno"><span class="ic">🖨️</span><strong>Relatório do aluno</strong><small>Para atendimento aos pais</small></a>
         <a href="#perfil"><span class="ic">👤</span><strong>Meu perfil</strong><small>Nome e disciplinas</small></a>
       </nav>`;
     return;
@@ -276,6 +278,7 @@ async function telaAluno(id) {
       <h2>${esc(a.nome)}${a.ativo ? '' : ' <span class="etiqueta">inativo</span>'}</h2>
       <p class="suave">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || 'sem série')}</p>
       <a class="botao" href="#registro/${a.id}">📋 Registrar ocorrência</a>
+      <a class="botao secundario" href="#relatorio-aluno/${a.id}">🖨️ Relatório para atendimento aos pais</a>
       <a class="botao secundario" href="#editar-aluno/${a.id}">✏️ Editar dados e contatos</a>
       <a class="botao secundario" href="#oficio-novo/${a.id}">📝 Gerar ofício ao Conselho Tutelar</a>
       ${tel ? `<a class="botao secundario" href="tel:${tel}">📞 Ligar para o responsável</a>` : ''}
@@ -978,6 +981,7 @@ async function telaRelatorios() {
   const atual = mes <= 4 ? 1 : mes <= 7 ? 2 : mes <= 9 ? 3 : 4;
   const ini = datasBimestre(atual, ano);
   $tela.innerHTML = `
+    <a class="botao secundario" href="#relatorio-aluno" style="margin:0 0 14px">🖨️ Relatório de um aluno (atendimento aos pais)</a>
     <form class="cartao" id="form">
       <h2>Relatório bimestral</h2>
       <p class="suave">Ficha de cada aluno que teve ocorrência no período, com as ocorrências e as datas.</p>
@@ -1034,6 +1038,101 @@ async function telaRelatorios() {
 }
 
 // ------------------------------------------------------------------ encaminhamentos (gestor e administrador)
+// ------------------------------------------------------------------ relatório individual (atendimento aos pais)
+async function telaRelatorioAluno(id) {
+  telaCabecalho('Relatório do aluno', true);
+  const prof = souProfessor();
+  const ano = new Date().getFullYear();
+  $tela.innerHTML = `
+    <div class="cartao">
+      <h2>Relatório para atendimento aos pais</h2>
+      <p class="suave">${prof ? 'Traz as ocorrências de sala de aula do aluno, de todos os professores.' : 'Traz todas as ocorrências do aluno no período, com quem registrou e o encaminhamento.'}
+        O PDF tem espaço para anotar o atendimento e para as assinaturas.</p>
+      <div id="escolhido"></div>
+      <div id="areaBusca">
+        <label>Aluno<input id="busca" placeholder="Nome ou RA" autocomplete="off"></label>
+        <ul class="lista" id="sugestoes"></ul>
+      </div>
+    </div>
+    <form class="cartao" id="form" hidden>
+      <div class="duas"><label>De<input type="date" id="de" value="${ano}-01-01"></label>
+        <label>Até<input type="date" id="ate" value="${agoraLocal().slice(0, 10)}"></label></div>
+      <label class="caixa" style="margin-top:6px"><input type="checkbox" id="tudo"> Todo o período (desde o primeiro registro)</label>
+      <button class="botao" type="submit">📄 Gerar PDF</button>
+    </form>`;
+  let aluno = null;
+  const escolher = (a) => {
+    aluno = a;
+    $('#escolhido').innerHTML = `<div class="nome" style="margin-top:8px">${esc(a.nome)}</div>
+      <div class="detalhe">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || '')}</div>
+      <button class="botao secundario" type="button" id="trocar" style="margin-top:8px">Trocar aluno</button>`;
+    $('#areaBusca').hidden = true; $('#form').hidden = false;
+    $('#trocar').onclick = () => { aluno = null; $('#escolhido').innerHTML = ''; $('#areaBusca').hidden = false; $('#form').hidden = true; $('#busca').focus(); };
+  };
+  $('#tudo').onchange = (ev) => { $('#de').disabled = $('#ate').disabled = ev.target.checked; };
+
+  if (id && !prof) {
+    const { data, error } = await sb.from('estudantes').select('id,nome,ra,dig_ra,serie,data_nascimento,responsavel,telefone').eq('id', id).maybeSingle();
+    if (error) throw error;
+    if (data) escolher(data);
+  }
+  let t;
+  $('#busca').oninput = () => {
+    clearTimeout(t);
+    t = setTimeout(async () => {
+      const termo = limparBusca($('#busca').value);
+      if (termo.length < 2) { $('#sugestoes').innerHTML = ''; return; }
+      const { data, error } = prof
+        ? await sb.rpc('buscar_alunos', { termo })
+        : await sb.from('estudantes').select('id,nome,ra,dig_ra,serie,data_nascimento,responsavel,telefone')
+          .or(`nome.ilike.%${termo}%,ra.ilike.%${termo}%`).order('nome').limit(8);
+      if (error) return aviso(traduzErro(error), true);
+      $('#sugestoes').innerHTML = data.length
+        ? data.map((a, i) => `<li><button class="item" type="button" data-i="${i}"><div class="nome">${esc(a.nome)}</div>
+            <div class="detalhe">RA ${esc(a.ra)} · ${esc(a.serie || '')}</div></button></li>`).join('')
+        : '<li class="suave">Nenhum estudante encontrado.</li>';
+      $tela.querySelectorAll('#sugestoes button.item').forEach((b) => { b.onclick = () => escolher(data[b.dataset.i]); });
+    }, 250);
+  };
+  if (!aluno) $('#busca').focus();
+
+  $('#form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (!aluno) return;
+    const btn = ev.submitter; const txt = btn.textContent; btn.disabled = true; btn.textContent = 'Gerando…';
+    try {
+      const tudo = $('#tudo').checked;
+      const de = $('#de').value; const ate = $('#ate').value;
+      if (!tudo && (!de || !ate || de > ate)) throw new Error('Confira as datas do período.');
+      const dentro = (iso) => tudo || (iso >= inicioDoDia(de) && iso <= fimDoDia(ate));
+      let ocs;
+      await carregarNomes();
+      if (prof) {
+        const { data, error } = await sb.rpc('ocorrencias_sala_do_aluno', { p_estudante: aluno.id });
+        if (error) throw error;
+        ocs = data.filter((o) => dentro(new Date(o.ocorrido_em).toISOString()));
+      } else {
+        let q = sb.from('ocorrencias').select('tipo,observacao,disciplina,ocorrido_em,registrado_por,encaminhamento')
+          .eq('estudante_id', aluno.id).order('ocorrido_em');
+        if (!tudo) q = q.gte('ocorrido_em', inicioDoDia(de)).lte('ocorrido_em', fimDoDia(ate));
+        const { data, error } = await q;
+        if (error) throw error;
+        ocs = data.map((o) => ({ ...o, autor: estado.nomes?.[o.registrado_por]?.nome || '' }));
+      }
+      ocs.sort((x, y) => x.ocorrido_em.localeCompare(y.ocorrido_em));
+      const papel = prof ? 'Professor(a)' : souGestor() ? 'Direção' : 'Escola';
+      const blob = await gerarRelatorioIndividual({
+        escola: estado.escola, aluno, periodo: tudo ? null : { de, ate }, ocorrencias: ocs,
+        nota: prof ? 'Somente ocorrências de sala de aula.' : '',
+        emitidoPor: `${estado.perfil.nome || ''}${estado.perfil.nome ? ' - ' : ''}${papel}`,
+      });
+      baixar(blob, `Relatorio_${aluno.nome.split(' ')[0]}_${(aluno.serie || '').replace(/[^\w]+/g, '')}_${agoraLocal().slice(0, 10)}.pdf`);
+    } catch (e) {
+      aviso(traduzErro(e), true);
+    } finally { btn.disabled = false; btn.textContent = txt; }
+  };
+}
+
 async function telaEncaminhamentos(aba = 'pendentes') {
   telaCabecalho('Encaminhamentos', true);
   await carregarNomes();

@@ -318,3 +318,89 @@ export async function gerarRelatorioBimestral(d) {
   }
   return doc.output('blob');
 }
+
+// ------------------------------------------------------------------ Relatório individual (atendimento aos pais)
+// d = { escola, aluno: {nome, ra, dig_ra, serie, data_nascimento?, responsavel?, telefone?, mae?},
+//       periodo: {de, ate} | null, ocorrencias: [{tipo, disciplina, autor, observacao, ocorrido_em, encaminhamento}],
+//       nota (texto opcional abaixo do período), emitidoPor }
+export async function gerarRelatorioIndividual(d) {
+  await carregarScript(LIBS.jspdf);
+  await carregarScript(LIBS.autotable);
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+  const br = (iso) => (iso ? iso.slice(0, 10).split('-').reverse().join('/') : '');
+  const dh = (iso) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const azul = [15, 76, 129];
+  const a = d.aluno;
+  const cabecalho = () => {
+    doc.setFillColor(...azul); doc.rect(0, 0, 210, 14, 'F');
+    doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(12);
+    doc.text('RELATÓRIO DE OCORRÊNCIAS DO ESTUDANTE', 15, 9.5);
+    doc.setTextColor(0, 0, 0);
+  };
+  cabecalho();
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
+  const linhasEscola = doc.splitTextToSize(d.escola?.cabecalho || d.escola?.nome || '', 180);
+  doc.text(linhasEscola, 15, 23);
+  let y = 23 + linhasEscola.length * 5 + 3;
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  doc.text(d.periodo ? `Período: ${br(d.periodo.de)} a ${br(d.periodo.ate)}` : 'Período: todos os registros', 15, y);
+  if (d.nota) { y += 5; doc.setFontSize(9); doc.setTextColor(90); doc.text(d.nota, 15, y); doc.setTextColor(0); doc.setFontSize(10); }
+
+  const ficha = [['Estudante:', a.nome || '', 'Turma:', a.serie || '-'], ['RA:', `${a.ra || ''}${a.dig_ra ? '-' + a.dig_ra : ''}`, 'Nascimento:', br(a.data_nascimento) || '-']];
+  if (a.responsavel !== undefined) ficha.push(['Responsável:', a.responsavel || '-', 'Telefone:', a.telefone || '-']);
+  doc.autoTable({
+    startY: y + 4, body: ficha, theme: 'grid', styles: { fontSize: 9, cellPadding: 1.8 },
+    columnStyles: { 0: { fontStyle: 'bold', cellWidth: 26, fillColor: [238, 243, 248] }, 1: { cellWidth: 72 }, 2: { fontStyle: 'bold', cellWidth: 26, fillColor: [238, 243, 248] } },
+  });
+
+  const tipos = [...new Set(d.ocorrencias.map((o) => o.tipo))];
+  if (tipos.length) {
+    doc.autoTable({
+      startY: doc.lastAutoTable.finalY + 5,
+      head: [[{ content: `RESUMO: ${d.ocorrencias.length} ocorrência(s)`, colSpan: 2 }]],
+      body: tipos.map((t) => [t, String(d.ocorrencias.filter((o) => o.tipo === t).length)]),
+      theme: 'grid', headStyles: { fillColor: azul, fontSize: 9 }, styles: { fontSize: 9 },
+      columnStyles: { 1: { halign: 'center', cellWidth: 25 } }, tableWidth: 110,
+    });
+    doc.autoTable({
+      startY: doc.lastAutoTable.finalY + 5,
+      head: [['Data / hora', 'Ocorrência', 'Observação', 'Encaminhamento']],
+      body: d.ocorrencias.map((o) => [dh(o.ocorrido_em),
+        o.tipo + (o.disciplina ? `\n(${o.disciplina})` : '') + (o.autor ? `\nPor: ${o.autor}` : ''),
+        o.observacao || '-', o.encaminhamento || '-']),
+      theme: 'striped', headStyles: { fillColor: azul, fontSize: 8.5 }, styles: { fontSize: 8.5 },
+      columnStyles: { 0: { cellWidth: 28 }, 1: { cellWidth: 40 }, 3: { cellWidth: 38 } }, margin: { top: 20 },
+    });
+  } else {
+    doc.text('Nenhuma ocorrência registrada no período.', 15, doc.lastAutoTable.finalY + 10);
+  }
+
+  // Atendimento e assinaturas
+  y = (doc.lastAutoTable.finalY || y) + 12;
+  if (y > 215) { doc.addPage(); y = 26; }
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(10);
+  doc.text('Registro do atendimento ao responsável', 15, y);
+  doc.setFont('helvetica', 'normal'); doc.setDrawColor(170);
+  for (let i = 1; i <= 4; i++) doc.line(15, y + i * 8, 195, y + i * 8);
+  y += 44;
+  const hoje = new Date();
+  doc.text(`${CIDADE}, ${hoje.getDate()} de ${hoje.toLocaleString('pt-BR', { month: 'long' })} de ${hoje.getFullYear()}.`, 15, y);
+  y += 22;
+  doc.setDrawColor(0);
+  doc.line(15, y, 95, y); doc.line(115, y, 195, y);
+  doc.setFontSize(9);
+  doc.text('Responsável pelo estudante', 55, y + 5, { align: 'center' });
+  doc.text(d.emitidoPor || 'Escola', 155, y + 5, { align: 'center' });
+
+  const n = doc.getNumberOfPages();
+  for (let p = 1; p <= n; p++) {
+    doc.setPage(p);
+    if (p > 1) cabecalho();
+    doc.setFontSize(8); doc.setTextColor(120);
+    doc.text(`Emitido em ${hoje.toLocaleString('pt-BR')}  ·  Documento com dados de estudante: uso restrito ao atendimento`, 15, 290);
+    doc.text(`Página ${p} de ${n}`, 195, 290, { align: 'right' });
+    doc.setTextColor(0);
+  }
+  return doc.output('blob');
+}
