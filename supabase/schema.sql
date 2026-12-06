@@ -1,5 +1,5 @@
 -- =====================================================================
--- Chegando Juntos - Busca Ativa Escolar
+-- Diário da Gestão - Busca Ativa Escolar
 -- Banco de dados (Supabase / PostgreSQL)
 --
 -- Como usar: no painel do Supabase, abra "SQL Editor", cole este arquivo

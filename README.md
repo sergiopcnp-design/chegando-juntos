@@ -1,4 +1,4 @@
-# Chegando Juntos – Busca Ativa Escolar
+# Diário da Gestão – Busca Ativa Escolar
 
 App para celular (e computador) da Escola Alexandre, com os dados salvos na nuvem (Supabase).
 

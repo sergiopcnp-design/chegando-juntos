@@ -121,7 +121,7 @@ window.addEventListener('hashchange', rotear);
 
 // ------------------------------------------------------------------ entrar
 function telaEntrar(modo = 'entrar') {
-  telaCabecalho('Chegando Juntos', false);
+  telaCabecalho('Diário da Gestão', false);
   const primeiro = modo === 'primeiro';
   $tela.innerHTML = `
     <div class="cartao">
@@ -170,7 +170,7 @@ function telaEntrar(modo = 'entrar') {
 }
 
 function telaSemAcesso() {
-  telaCabecalho('Chegando Juntos', false);
+  telaCabecalho('Diário da Gestão', false);
   $tela.innerHTML = `<div class="cartao"><h2>Sem acesso</h2>
     <p>Sua conta (${esc(estado.usuario.email)}) não está liberada para nenhuma escola. Fale com o administrador.</p></div>`;
 }
@@ -191,7 +191,7 @@ function telaNovaSenha() {
 
 // ------------------------------------------------------------------ início
 async function telaInicio() {
-  telaCabecalho('Chegando Juntos', false);
+  telaCabecalho('Diário da Gestão', false);
   if (souProfessor()) {
     $tela.innerHTML = `
       <div class="cartao"><p>Olá${estado.perfil.nome ? ', ' + esc(estado.perfil.nome) : ''}!</p>
@@ -934,7 +934,7 @@ async function telaBackup() {
 
   $('#bkJson').onclick = executar($('#bkJson'), async () => {
     const dados = await coletar();
-    baixar(new Blob([JSON.stringify(dados, null, 1)], { type: 'application/json' }), `Backup_ChegandoJuntos_${hoje()}.json`);
+    baixar(new Blob([JSON.stringify(dados, null, 1)], { type: 'application/json' }), `Backup_DiarioDaGestao_${hoje()}.json`);
   });
 
   $('#bkExcel').onclick = executar($('#bkExcel'), async () => {
@@ -962,7 +962,7 @@ async function telaBackup() {
     aba('Escola', [{ Nome: e.nome, Cabecalho: e.cabecalho, Bairro: e.bairro, CEP: e.cep, Telefone: e.telefone, Email: e.email, Diretor: e.diretor, 'Conselho padrão': e.conselho_padrao }]);
     aba('Usuários', d.perfis.map((p) => ({ Nome: p.nome, Email: p.email, Papel: p.papel, Ativo: p.ativo ? 'Sim' : 'Não' })));
     const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
-    baixar(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Backup_ChegandoJuntos_${hoje()}.xlsx`);
+    baixar(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Backup_DiarioDaGestao_${hoje()}.xlsx`);
   });
 }
 

@@ -1,6 +1,6 @@
 {
-  "name": "Chegando Juntos - Busca Ativa",
-  "short_name": "Chegando Juntos",
+  "name": "Diário da Gestão - Busca Ativa",
+  "short_name": "Diário da Gestão",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
