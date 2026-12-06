@@ -9,7 +9,7 @@ Próximas etapas: registro diário, ofícios ao Conselho Tutelar e relatórios.
 
 ### 1. Criar o banco no Supabase (grátis)
 1. Crie uma conta em <https://supabase.com> e clique em **New project**.
-   - Nome: `chegando-juntos` · Região: **South America (São Paulo)** · guarde a senha do banco.
+   - Nome: `diario-da-gestao` (ou o nome que preferir) · Região: **South America (São Paulo)** · guarde a senha do banco.
 2. No menu da esquerda, abra **SQL Editor**, cole todo o conteúdo de `supabase/schema.sql`.
 3. No fim do arquivo, troque `SEU_EMAIL_AQUI@exemplo.com` pelo **seu e-mail** (você será o administrador) e clique em **Run**.
 4. Em **Authentication › Sign In / Providers › Email**: deixe **Email** ligado e **desligue "Confirm email"**.
