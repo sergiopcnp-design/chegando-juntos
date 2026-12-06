@@ -122,3 +122,7 @@ label.caixa input { width: 22px; height: 22px; margin: 0; }
 .doc-caixa h2 { color: var(--primaria); font-size: 1.1rem; margin-bottom: 4px; }
 @media (min-width: 600px) { .doc-fundo { align-items: center; } .doc-caixa { border-radius: 16px; } }
 .menu a.destaque { border-color: #f6ad55; background: #fffaf0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; margin: 0; padding: 8px 12px; border: 1px solid var(--borda); border-radius: 20px; background: #f8fafc; color: var(--texto); font-size: .9rem; cursor: pointer; }
+.chip input { width: auto; margin: 0; }
+.chip:has(input:checked) { background: #e7f1fb; border-color: var(--primaria); }

@@ -27,12 +27,12 @@ export function contarPorTipo(ocorrencias) {
 }
 
 // Mesmos textos da ferramenta antiga
-export function mensagemWhats(tipo, nomeAluno) {
+export function mensagemWhats(tipo, nomeAluno, disciplina = '') {
   if (tipo === 'Entrada Atrasada') {
     return `Prezada família,\n\nInformamos que o(a) estudante *${nomeAluno}* registrou entrada atrasada na unidade escolar hoje.\n\nA assiduidade é fundamental para o sucesso pedagógico.\n\nAtenciosamente,\nEquipe de Gestão Escolar.`;
   }
   if (TIPOS_SALA.includes(tipo)) {
-    return `Prezada família,\n\nInformamos que o(a) estudante *${nomeAluno}* teve hoje um registro de ocorrência em sala de aula (${tipo}).\n\nSolicitamos que entrem em contato com a escola para conversarmos.\n\nAtenciosamente,\nEquipe de Gestão Escolar.`;
+    return `Prezada família,\n\nInformamos que o(a) estudante *${nomeAluno}* teve hoje um registro de ocorrência em sala de aula${disciplina ? `, na aula de ${disciplina}` : ''} (${tipo}).\n\nSolicitamos que entrem em contato com a escola para conversarmos.\n\nAtenciosamente,\nEquipe de Gestão Escolar.`;
   }
   if (tipo === 'Saída Antecipada') {
     return `Prezada família,\n\nInformamos que o(a) estudante *${nomeAluno}* retirou-se antecipadamente da escola na data de hoje.\n\nAtenciosamente,\nEquipe Escolar.`;

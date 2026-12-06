@@ -302,7 +302,7 @@ export async function gerarRelatorioBimestral(d) {
     doc.autoTable({
       startY: doc.lastAutoTable.finalY + 1,
       head: [['Data / hora', 'Ocorrência', 'Observação']],
-      body: a.ocorrencias.map((o) => [dh(o.ocorrido_em), o.tipo + (o.disciplina ? `\n(${o.disciplina})` : ''), o.observacao || '-']),
+      body: a.ocorrencias.map((o) => [dh(o.ocorrido_em), o.tipo + (o.disciplina ? `\n(${o.disciplina})` : '') + (o.autor ? `\nPor: ${o.autor}` : ''), o.observacao || '-']),
       theme: 'striped', headStyles: { fillColor: azul, fontSize: 8.5 }, styles: { fontSize: 8.5 },
       columnStyles: { 0: { cellWidth: 32 }, 1: { cellWidth: 34 } },
       margin: { top: 20 },

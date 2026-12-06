@@ -95,6 +95,7 @@ const rotas = {
   'oficio-novo': telaOficioNovo,
   backup: telaBackup,
   minhas: telaMinhas,
+  perfil: telaPerfil,
   encaminhamentos: telaEncaminhamentos,
   relatorios: telaRelatorios,
 };
@@ -104,7 +105,8 @@ async function rotear() {
   if (!estado.usuario) return telaEntrar();
   if (!estado.perfil) return telaSemAcesso();
   if (nome === 'encaminhamentos' && !souGestor()) { location.hash = '#inicio'; return; }
-  const liberadasProfessor = ['inicio', 'registro', 'minhas'];
+  const liberadasProfessor = ['inicio', 'registro', 'minhas', 'perfil'];
+  if (souProfessor() && estado.perfil.perfil_completo === false && nome !== 'perfil') { location.hash = '#perfil'; return; }
   const fn = (souProfessor() && !liberadasProfessor.includes(nome)) ? telaInicio : (rotas[nome] || telaInicio);
   try {
     await fn(param ? decodeURIComponent(param) : undefined);
@@ -195,6 +197,7 @@ async function telaInicio() {
       <nav class="menu">
         <a href="#registro"><span class="ic">📋</span><strong>Registrar ocorrência</strong><small>Sala de aula</small></a>
         <a href="#minhas"><span class="ic">🗂️</span><strong>Meus registros</strong><small>O que eu registrei</small></a>
+        <a href="#perfil"><span class="ic">👤</span><strong>Meu perfil</strong><small>Nome e disciplinas</small></a>
       </nav>`;
     return;
   }
@@ -221,6 +224,7 @@ async function telaInicio() {
       <a href="#escola"><span class="ic">🏫</span><strong>Dados da escola</strong><small>Cabeçalho, logo, diretor</small></a>
       <a href="#usuarios"><span class="ic">👥</span><strong>Usuários</strong><small>Quem pode acessar</small></a>
       <a href="#backup"><span class="ic">💾</span><strong>Backup</strong><small>Baixar todos os dados</small></a>` : ''}
+      <a href="#perfil"><span class="ic">👤</span><strong>Meu perfil</strong><small>Nome completo</small></a>
     </nav>`;
 }
 
@@ -364,7 +368,7 @@ async function telaRegistro(idAluno) {
     </div>
     <form class="cartao" id="form" hidden>
       <label>Tipo de registro<select id="tipo">${opcoesTipos(souProfessor() ? TIPOS_SALA : TIPOS)}</select></label>
-      <label id="discBox" ${souProfessor() ? '' : 'hidden'}>Aula / disciplina<input id="disciplina" placeholder="Ex.: Matemática, 3ª aula" autocomplete="off"></label>
+      <div id="discBox" ${souProfessor() ? '' : 'hidden'}>${campoDisciplina()}</div>
       <label>Data e hora<input type="datetime-local" id="quando" value="${agoraLocal()}" required></label>
       <label>${souProfessor() ? 'O que aconteceu' : 'Ações realizadas pela escola'}<textarea id="obs" rows="3" placeholder="Descreva o que aconteceu e o que foi feito"></textarea></label>
       <button class="botao" type="submit">💾 Salvar registro</button>
@@ -414,7 +418,7 @@ async function telaRegistro(idAluno) {
         estudante_id: aluno.id,
         tipo,
         observacao: $('#obs').value.trim() || null,
-        disciplina: ehSala(tipo) ? ($('#disciplina').value.trim() || null) : null,
+        disciplina: ehSala(tipo) ? lerDisciplina() : null,
         ocorrido_em: new Date($('#quando').value).toISOString(),
         registrado_por: estado.usuario.id,
       });
@@ -445,6 +449,7 @@ async function telaRegistro(idAluno) {
   };
 
   $('#tipo').onchange = () => { $('#discBox').hidden = !ehSala($('#tipo').value); };
+  ligarDisciplina();
   if (aluno) escolher(aluno); else $('#busca').focus();
 }
 
@@ -920,7 +925,7 @@ async function telaRelatorios() {
       const ocorrencias = [];
       for (let de = 0; ; de += 1000) {
         let q = sb.from('ocorrencias')
-          .select('tipo,observacao,disciplina,ocorrido_em,estudante_id,estudantes!inner(id,nome,ra,dig_ra,serie,data_nascimento,responsavel,telefone,mae)')
+          .select('tipo,observacao,disciplina,ocorrido_em,registrado_por,estudante_id,estudantes!inner(id,nome,ra,dig_ra,serie,data_nascimento,responsavel,telefone,mae)')
           .gte('ocorrido_em', inicioDoDia($('#de').value)).lte('ocorrido_em', fimDoDia($('#ate').value))
           .in('tipo', tipos).order('ocorrido_em').range(de, de + 999);
         if (serie) q = q.ilike('estudantes.serie', `%${serie}%`);
@@ -929,6 +934,8 @@ async function telaRelatorios() {
         ocorrencias.push(...data);
         if (data.length < 1000) break;
       }
+      await carregarNomes();
+      for (const o of ocorrencias) o.autor = estado.nomes?.[o.registrado_por]?.nome || '';
       const porAluno = new Map();
       for (const o of ocorrencias) {
         if (!porAluno.has(o.estudante_id)) porAluno.set(o.estudante_id, { ...o.estudantes, ocorrencias: [] });
@@ -967,7 +974,7 @@ async function telaEncaminhamentos(aba = 'pendentes') {
     ${!data.length ? `<div class="cartao"><p class="suave">${aba === 'pendentes' ? 'Nenhuma ocorrência de sala de aula aguardando encaminhamento. 🎉' : 'Nenhuma ocorrência encaminhada ainda.'}</p></div>` : ''}
     ${data.map((o, i) => {
       const e = o.estudantes;
-      const msg = mensagemWhats(o.tipo, e.nome) ;
+      const msg = mensagemWhats(o.tipo, e.nome, o.disciplina);
       return `<div class="cartao" data-card="${i}">
         <div class="linha"><span class="etiqueta vermelha">${esc(o.tipo)}</span><span class="detalhe">${dataHora(o.ocorrido_em)}</span></div>
         <div class="nome" style="margin-top:8px"><a href="#aluno/${o.estudante_id}">${esc(e.nome)}</a> <span class="detalhe">· ${esc(e.serie || '')}</span></div>
@@ -1007,6 +1014,67 @@ async function telaEncaminhamentos(aba = 'pendentes') {
       telaEncaminhamentos('pendentes');
     };
   });
+}
+
+// ------------------------------------------------------------------ meu perfil
+const DISCIPLINAS = ['Língua Portuguesa', 'Matemática', 'Ciências', 'História', 'Geografia', 'Inglês', 'Arte',
+  'Educação Física', 'Projeto de Vida', 'Tecnologia e Inovação', 'Física', 'Química', 'Biologia', 'Filosofia',
+  'Sociologia', 'Educação Financeira', 'Redação', 'Eletiva', 'Orientação de Estudos'];
+
+function campoDisciplina() {
+  const minhas = estado.perfil?.disciplinas || [];
+  if (!minhas.length) return `<label>Aula / disciplina<input id="disciplina" placeholder="Ex.: Matemática" autocomplete="off"></label>`;
+  return `<label>Disciplina<select id="disciplinaSel">
+      ${minhas.map((d) => `<option>${esc(d)}</option>`).join('')}<option value="__outra">Outra…</option></select></label>
+    <label id="disciplinaOutraBox" hidden>Qual disciplina?<input id="disciplina" autocomplete="off"></label>`;
+}
+function ligarDisciplina() {
+  const sel = $('#disciplinaSel');
+  if (sel) sel.onchange = () => { $('#disciplinaOutraBox').hidden = sel.value !== '__outra'; };
+}
+function lerDisciplina() {
+  const sel = $('#disciplinaSel');
+  const v = sel && sel.value !== '__outra' ? sel.value : ($('#disciplina')?.value || '');
+  return v.trim() || null;
+}
+
+async function telaPerfil() {
+  telaCabecalho('Meu perfil', estado.perfil.perfil_completo !== false);
+  const p = estado.perfil;
+  const primeiro = p.perfil_completo === false;
+  const minhas = p.disciplinas || [];
+  const extras = minhas.filter((d) => !DISCIPLINAS.includes(d));
+  $tela.innerHTML = `
+    <form class="cartao" id="form">
+      <h2>${primeiro ? 'Bem-vindo(a)! Complete seu cadastro' : 'Meus dados'}</h2>
+      ${primeiro ? '<p class="suave">Seu nome aparece nas ocorrências que você registrar, para a gestão saber quem fez o registro.</p>' : ''}
+      <label>Nome completo *<input id="nome" value="${esc(p.nome && p.nome !== p.email ? p.nome : '')}" required minlength="3" autocomplete="name"></label>
+      <p class="suave" style="margin-top:6px">E-mail: ${esc(p.email)} · ${NOMES_PAPEL[p.papel] || p.papel}</p>
+      ${souProfessor() || minhas.length ? `
+        <label>Disciplinas que leciona</label>
+        <div class="chips">${DISCIPLINAS.map((d) => `<label class="chip"><input type="checkbox" class="disc" value="${esc(d)}" ${minhas.includes(d) ? 'checked' : ''}> ${esc(d)}</label>`).join('')}</div>
+        <label>Outras (separe por vírgula)<input id="outras" value="${esc(extras.join(', '))}" placeholder="Ex.: Robótica, Xadrez"></label>` : ''}
+      <button class="botao" type="submit">💾 Salvar</button>
+    </form>`;
+  $('#form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const btn = ev.submitter; btn.disabled = true;
+    try {
+      const nome = $('#nome').value.trim();
+      const disciplinas = [...$tela.querySelectorAll('.disc:checked')].map((c) => c.value)
+        .concat(($('#outras')?.value || '').split(',').map((x) => x.trim()).filter(Boolean));
+      if (souProfessor() && !disciplinas.length) throw new Error('Marque pelo menos uma disciplina.');
+      const { error } = await sb.rpc('atualizar_meu_perfil', { p_nome: nome, p_disciplinas: disciplinas });
+      if (error) {
+        if (/Could not find the function|does not exist/i.test(error.message)) throw new Error('Falta o administrador rodar o SQL "meu-perfil" no Supabase.');
+        throw error;
+      }
+      Object.assign(estado.perfil, { nome, disciplinas: [...new Set(disciplinas)], perfil_completo: true });
+      estado.nomes = null;
+      aviso('Perfil salvo.');
+      location.hash = '#inicio';
+    } catch (e) { aviso(traduzErro(e), true); } finally { btn.disabled = false; }
+  };
 }
 
 // ------------------------------------------------------------------ importar
