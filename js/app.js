@@ -3,7 +3,7 @@ import * as XLSX from 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { lerLinhas, prepararGravacao, normalizarRA } from './importacao.js';
 import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS, gerarRelatorioBimestral } from './documentos.js';
-import { TIPOS, TIPOS_SALA, opcoesTipos, ehSala, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia } from './ocorrencias.js';
+import { TIPOS, TIPOS_SALA, opcoesTipos, ehSala, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia, proximaTurma } from './ocorrencias.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -94,6 +94,7 @@ const rotas = {
   oficios: telaOficios,
   'oficio-novo': telaOficioNovo,
   backup: telaBackup,
+  virada: telaVirada,
   minhas: telaMinhas,
   perfil: telaPerfil,
   encaminhamentos: telaEncaminhamentos,
@@ -223,7 +224,8 @@ async function telaInicio() {
       ${souAdmin() ? `
       <a href="#escola"><span class="ic">🏫</span><strong>Dados da escola</strong><small>Cabeçalho, logo, diretor</small></a>
       <a href="#usuarios"><span class="ic">👥</span><strong>Usuários</strong><small>Quem pode acessar</small></a>
-      <a href="#backup"><span class="ic">💾</span><strong>Backup</strong><small>Baixar todos os dados</small></a>` : ''}
+      <a href="#backup"><span class="ic">💾</span><strong>Backup</strong><small>Baixar todos os dados</small></a>
+      <a href="#virada"><span class="ic">🎓</span><strong>Virada do ano</strong><small>Passar as turmas para o ano seguinte</small></a>` : ''}
       <a href="#perfil"><span class="ic">👤</span><strong>Meu perfil</strong><small>Nome completo</small></a>
     </nav>`;
 }
@@ -266,6 +268,7 @@ async function telaAluno(id) {
   ]);
   if (error || e2) throw error || e2;
   await carregarNomes();
+  const { data: turmasAnt } = await sb.from('turmas_historico').select('ano,serie').eq('estudante_id', id).order('ano', { ascending: false });
   const campo = (rotulo, valor) => `<dt>${rotulo}</dt><dd>${esc(valor) || '—'}</dd>`;
   const tel = (a.telefone || '').replace(/\D/g, '');
   $tela.innerHTML = `
@@ -294,6 +297,7 @@ async function telaAluno(id) {
         ${campo('Mãe', a.mae)}
         ${campo('Pai', a.pai)}
         ${campo('Endereço', [a.endereco, a.bairro, a.cep && 'CEP ' + a.cep].filter(Boolean).join(' · '))}
+        ${turmasAnt?.length ? campo('Turmas anteriores', turmasAnt.map((h) => `${h.ano}: ${h.serie}`).join(' · ')) : ''}
       </dl>
       <p class="suave" style="margin-top:10px">Atualizado em ${new Date(a.atualizado_em).toLocaleString('pt-BR')}</p>
     </details>`;
@@ -818,6 +822,79 @@ async function buscarTudo(tabela, colunas = '*', ordem = 'criado_em') {
     todos.push(...data);
     if (data.length < 1000) return todos;
   }
+}
+
+// ------------------------------------------------------------------ virada do ano (só administrador)
+async function telaVirada() {
+  if (!souAdmin()) { location.hash = '#inicio'; return; }
+  telaCabecalho('Virada do ano', true);
+  const alunos = await buscarTudo('estudantes', 'serie,ativo', 'nome');
+  const contagem = {};
+  alunos.filter((a) => a.ativo && a.serie).forEach((a) => { contagem[a.serie] = (contagem[a.serie] || 0) + 1; });
+  const turmas = Object.keys(contagem).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
+  const semTurma = alunos.filter((a) => a.ativo && !a.serie).length;
+  const hoje = new Date();
+  const anoSugerido = hoje.getMonth() < 6 ? hoje.getFullYear() - 1 : hoje.getFullYear();
+
+  $tela.innerHTML = `
+    <div class="cartao">
+      <h2>Passar as turmas para o ano seguinte</h2>
+      <p>Faça uma vez por ano, nas férias, antes de importar as listas novas. A turma antiga de cada aluno fica guardada na ficha, e as ocorrências não mudam.</p>
+      <p class="suave" style="margin-top:8px">Confira cada linha. Desmarque "continua" nas turmas que saem da escola (ex.: 9º ano que formou): esses alunos ficam inativos, mas nada é apagado.
+        Alunos que repetiram ou mudaram de letra você corrige depois, editando a ficha ou importando a lista nova da turma.</p>
+      <label>Ano letivo que está terminando<input id="anoVirada" type="number" min="2020" max="2100" value="${anoSugerido}"></label>
+      <p class="suave" style="margin-top:8px">💾 Recomendado: faça um <a href="#backup">backup</a> antes.</p>
+    </div>
+    <div class="cartao">
+      <h2>Turmas (${turmas.length})</h2>
+      ${turmas.length ? `<ul class="lista">${turmas.map((t, i) => {
+        const prox = proximaTurma(t);
+        return `<li data-i="${i}">
+          <div class="nome">${esc(t)} <span class="detalhe">· ${contagem[t]} aluno${contagem[t] > 1 ? 's' : ''}</span></div>
+          <label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" class="vContinua" ${prox ? 'checked' : ''} style="width:auto"> continua na escola</label>
+          <label class="vNovaRot" ${prox ? '' : 'hidden'}>Vai para<input class="vNova" value="${esc(prox || t)}" autocomplete="off"></label>
+          <p class="suave vSai" ${prox ? 'hidden' : ''}>Sai da escola: alunos ficam inativos.</p>
+        </li>`;
+      }).join('')}</ul>` : '<p class="suave">Nenhum aluno ativo com turma.</p>'}
+      ${semTurma ? `<p class="suave" style="margin-top:8px">${semTurma} aluno(s) ativo(s) sem turma não serão alterados.</p>` : ''}
+      ${turmas.length ? '<button class="botao" id="btVirar">🎓 Fazer a virada</button>' : ''}
+    </div>`;
+
+  $tela.querySelectorAll('li[data-i]').forEach((li) => {
+    li.querySelector('.vContinua').onchange = (ev) => {
+      li.querySelector('.vNovaRot').hidden = !ev.target.checked;
+      li.querySelector('.vSai').hidden = ev.target.checked;
+    };
+  });
+  const bt = $('#btVirar');
+  if (!bt) return;
+  bt.onclick = async () => {
+    const ano = parseInt($('#anoVirada').value, 10);
+    if (!ano) { aviso('Informe o ano letivo.', true); return; }
+    const mapa = {};
+    let prom = 0, sai = 0;
+    for (const li of $tela.querySelectorAll('li[data-i]')) {
+      const t = turmas[+li.dataset.i];
+      const continua = li.querySelector('.vContinua').checked;
+      const nova = li.querySelector('.vNova').value.trim();
+      if (continua && !nova) { aviso(`Informe para qual turma vai a ${t}.`, true); return; }
+      mapa[t] = continua ? nova : null;
+      if (continua) prom += contagem[t]; else sai += contagem[t];
+    }
+    const resumo = Object.entries(mapa).map(([de, para]) => `${de} → ${para || 'sai (inativar)'}`).join('\n');
+    if (!confirm(`Virada do ano letivo ${ano}:\n\n${resumo}\n\n${prom} aluno(s) mudam de turma e ${sai} ficam inativos. Confirma?`)) return;
+    bt.disabled = true; bt.textContent = 'Fazendo a virada…';
+    try {
+      const { data, error } = await sb.rpc('virar_ano', { p_ano: ano, p_mapa: mapa });
+      if (error) throw error;
+      const r = data?.[0] || {};
+      aviso(`Virada feita: ${r.promovidos ?? 0} aluno(s) mudaram de turma, ${r.inativados ?? 0} ficaram inativos.`);
+      location.hash = '#alunos';
+    } catch (e) {
+      aviso(traduzErro(e), true);
+      bt.disabled = false; bt.textContent = '🎓 Fazer a virada';
+    }
+  };
 }
 
 async function telaBackup() {

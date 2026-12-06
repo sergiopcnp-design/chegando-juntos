@@ -57,3 +57,14 @@ export function agoraLocal(d = new Date()) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+
+// Sugere a turma do ano seguinte: "6°A" -> "7°A". 9º ano do fundamental e 3ª série do médio -> '' (formou).
+export function proximaTurma(serie) {
+  const s = String(serie || '').trim();
+  const m = s.match(/^(\D*?)(\d{1,2})(.*)$/);
+  if (!m) return s;
+  const n = parseInt(m[2], 10);
+  const medio = /s[ée]rie|\bEM\b|m[ée]dio/i.test(s);
+  if ((medio && n >= 3) || (!medio && n >= 9)) return '';
+  return m[1] + (n + 1) + m[3];
+}

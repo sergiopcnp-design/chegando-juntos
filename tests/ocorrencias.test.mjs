@@ -11,3 +11,11 @@ assert.deepEqual(c.map((g) => g.total), [1, 0, 2, 1]);
 assert.match(mensagemWhats('Uso de celular', 'Ana'), /sala de aula \(Uso de celular\)/);
 assert.equal(agoraLocal(new Date(2026, 0, 5, 7, 3)), '2026-01-05T07:03');
 console.log('OK');
+
+import { proximaTurma } from '../js/ocorrencias.js';
+assert.equal(proximaTurma('6°A'), '7°A');
+assert.equal(proximaTurma('8º ano C'), '9º ano C');
+assert.equal(proximaTurma('9°A'), '');
+assert.equal(proximaTurma('1ª série A'), '2ª série A');
+assert.equal(proximaTurma('3ª série B'), '');
+console.log('proximaTurma ok');
