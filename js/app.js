@@ -3,6 +3,7 @@ import * as XLSX from 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { lerLinhas, prepararGravacao, normalizarRA } from './importacao.js';
 import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS, gerarRelatorioBimestral, gerarRelatorioIndividual } from './documentos.js';
+import { filtrarAlunos, opcoesFiltros, anoDaSerie, camposFaltando } from './filtros.js';
 import { TIPOS, TIPOS_SALA, opcoesTipos, ehSala, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia, proximaTurma } from './ocorrencias.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -235,31 +236,71 @@ async function telaInicio() {
 // ------------------------------------------------------------------ estudantes
 async function telaAlunos() {
   telaCabecalho('Estudantes', true);
+  const salvo = JSON.parse(sessionStorage.getItem('filtrosAlunos') || '{}');
   $tela.innerHTML = `
     <div class="cartao">
       <label>Buscar por nome, RA ou série<input id="busca" type="search" placeholder="Ex.: João, 114514302, 9°A" autocomplete="off"></label>
-      <label class="caixa" style="margin-top:12px"><input type="checkbox" id="inativos"> Mostrar também os inativos</label>
+      <div class="duas" style="margin-top:10px">
+        <label>Ano<select id="fAno"><option value="">Todos</option></select></label>
+        <label>Série / turma<select id="fTurma"><option value="">Todas</option></select></label>
+      </div>
+      <label class="caixa" style="margin-top:12px"><input type="checkbox" id="incompletos"> Só cadastros incompletos</label>
+      <label class="caixa" style="margin-top:8px"><input type="checkbox" id="inativos"> Mostrar também os inativos</label>
+      <button class="link" id="limparFiltros" hidden>Limpar filtros</button>
     </div>
     <a class="botao" href="#novo-aluno" style="margin:-4px 0 14px">➕ Cadastrar estudante</a>
-    <div class="cartao"><ul class="lista" id="lista"><li class="suave">Carregando…</li></ul></div>`;
-  const listar = async () => {
-    const termo = limparBusca($('#busca').value);
-    let q = sb.from('estudantes').select('id,nome,ra,dig_ra,serie,ativo').order('nome').limit(100);
-    if (!$('#inativos').checked) q = q.eq('ativo', true);
-    if (termo) q = q.or(`nome.ilike.%${termo}%,ra.ilike.%${termo}%,serie.ilike.%${termo}%`);
-    const { data, error } = await q;
-    if (error) return aviso(traduzErro(error), true);
-    $('#lista').innerHTML = data.length
-      ? data.map((a) => `<li><button class="item" data-id="${a.id}">
-          <div class="nome">${esc(a.nome)}${a.ativo ? '' : ' <span class="etiqueta">inativo</span>'}</div>
-          <div class="detalhe">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || 'sem série')}</div></button></li>`).join('')
-      : `<li class="suave">${termo ? 'Nenhum estudante encontrado.' : 'Nenhum estudante cadastrado. Importe a planilha.'}</li>`;
+    <div class="cartao"><p class="suave" id="contagem" style="margin-bottom:4px"></p><ul class="lista" id="lista"><li class="suave">Carregando…</li></ul></div>`;
+  let alunos;
+  try {
+    alunos = await buscarTudo('estudantes', 'id,nome,ra,dig_ra,serie,ativo,data_nascimento,responsavel,telefone,endereco', 'nome');
+  } catch (e) { return aviso(traduzErro(e), true); }
+  const { anos, turmas } = opcoesFiltros(alunos);
+  $('#fAno').insertAdjacentHTML('beforeend', anos.map((n) => `<option value="${esc(n)}">${esc(n)}º ano</option>`).join(''));
+  const preencherTurmas = () => {
+    const ano = $('#fAno').value, atual = $('#fTurma').value;
+    const lista = turmas.filter((t) => !ano || anoDaSerie(t) === ano);
+    $('#fTurma').innerHTML = '<option value="">Todas</option>' + lista.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+    $('#fTurma').value = lista.includes(atual) ? atual : '';
+  };
+  $('#busca').value = salvo.termo || '';
+  $('#fAno').value = anos.includes(salvo.ano) ? salvo.ano : '';
+  preencherTurmas();
+  $('#fTurma').value = turmas.includes(salvo.turma) && (!$('#fAno').value || anoDaSerie(salvo.turma) === $('#fAno').value) ? salvo.turma : '';
+  $('#incompletos').checked = !!salvo.incompletos;
+  $('#inativos').checked = !!salvo.inativos;
+
+  const MAX = 300;
+  const listar = () => {
+    const f = { termo: limparBusca($('#busca').value), ano: $('#fAno').value, turma: $('#fTurma').value,
+      incompletos: $('#incompletos').checked, inativos: $('#inativos').checked };
+    sessionStorage.setItem('filtrosAlunos', JSON.stringify(f));
+    const filtrando = !!(f.termo || f.ano || f.turma || f.incompletos);
+    $('#limparFiltros').hidden = !filtrando && !f.inativos;
+    const achados = filtrarAlunos(alunos, f);
+    $('#contagem').textContent = (achados.length === 1 ? '1 estudante' : `${achados.length} estudantes`)
+      + (achados.length > MAX ? ` (mostrando os ${MAX} primeiros; use os filtros para achar os outros)` : '');
+    $('#lista').innerHTML = achados.length
+      ? achados.slice(0, MAX).map((a) => {
+        const falta = camposFaltando(a);
+        return `<li><button class="item" data-id="${a.id}">
+          <div class="nome">${esc(a.nome)}${a.ativo ? '' : ' <span class="etiqueta">inativo</span>'}${falta.length ? ' <span class="etiqueta vermelha">incompleto</span>' : ''}</div>
+          <div class="detalhe">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || 'sem série')}</div>
+          ${falta.length && f.incompletos ? `<div class="detalhe">Falta: ${esc(falta.join(', '))}</div>` : ''}</button></li>`;
+      }).join('')
+      : `<li class="suave">${alunos.length ? 'Nenhum estudante encontrado com esses filtros.' : 'Nenhum estudante cadastrado. Importe a planilha.'}</li>`;
     $tela.querySelectorAll('button.item').forEach((b) => { b.onclick = () => { location.hash = '#aluno/' + b.dataset.id; }; });
   };
   let t;
-  $('#busca').oninput = () => { clearTimeout(t); t = setTimeout(listar, 250); };
+  $('#busca').oninput = () => { clearTimeout(t); t = setTimeout(listar, 200); };
+  $('#fAno').onchange = () => { preencherTurmas(); listar(); };
+  $('#fTurma').onchange = listar;
+  $('#incompletos').onchange = listar;
   $('#inativos').onchange = listar;
-  await listar();
+  $('#limparFiltros').onclick = () => {
+    $('#busca').value = ''; $('#fAno').value = ''; preencherTurmas(); $('#fTurma').value = '';
+    $('#incompletos').checked = false; $('#inativos').checked = false; listar();
+  };
+  listar();
 }
 
 async function telaAluno(id) {
