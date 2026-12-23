@@ -43,6 +43,16 @@ Opção recomendada, **GitHub Pages**:
 - O administrador pode bloquear o acesso de alguém a qualquer momento em **Usuários**.
 - Os dados ficam no servidor do Supabase em São Paulo.
 
+## Ambiente de teste (`teste/`)
+Cópia completa do app em <https://diariodagestao.app.br/teste/>, ligada a outro projeto do Supabase (`diario-da-gestao-teste`), só com alunos fictícios. Funções novas são feitas e testadas ali primeiro.
+
+Para levar uma função aprovada ao app real, nesta ordem:
+1. Rode no banco **real** o SQL da função (ex.: `supabase/migracao-tutoria.sql`).
+2. Copie os arquivos alterados de `teste/js` e `teste/css` para `js` e `css`, **menos `config.js`**. A faixa `.faixa-teste` e o `index.html` de teste ficam só no teste.
+3. No `sw.js` do app real, inclua os arquivos novos na lista e aumente o número do `CACHE`. Não copie o `teste/sw.js`, que é só do teste.
+
+Para a tutoria, também: troque o endereço da função no fim do SQL pelo do projeto real, publique `supabase/functions/avisar-tutor` com "Verify JWT" desligado, acrescente `importScripts('js/push-sw.js');` ao `sw.js` e copie o botão `btnAvisos` do `teste/index.html`.
+
 ## Estrutura
 ```
 index.html            tela única do app
