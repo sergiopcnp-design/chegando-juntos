@@ -4,7 +4,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, EM_TESTE } from './config.js';
 import { lerLinhas, prepararGravacao, normalizarRA } from './importacao.js';
 import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS, gerarRelatorioBimestral, gerarRelatorioIndividual } from './documentos.js';
 import { filtrarAlunos, opcoesFiltros, anoDaSerie, camposFaltando } from './filtros.js';
-import { lerProfessores, agruparTutorias, contarAtendimentos, semanaAnterior, somarDias, TIPOS_TUTORIA } from './tutoria.js';
+import { lerProfessores, agruparTutorias, contarAtendimentos, semanaAnterior, segundaDaSemana, somarDias, TIPOS_TUTORIA } from './tutoria.js';
 import { temPush, ehIphone, pushLigado, ligarPush, desligarPush } from './push.js';
 import { TIPOS, TIPOS_SALA, opcoesTipos, ehSala, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia, proximaTurma } from './ocorrencias.js';
 
@@ -244,8 +244,14 @@ async function telaInicio() {
     return;
   }
   const { count } = await sb.from('estudantes').select('id', { count: 'exact', head: true }).eq('ativo', true);
-  let pendentes = 0;
+  let pendentes = 0, tutoria = 'Alunos de cada tutor';
   if (souGestor()) {
+    const segunda = segundaDaSemana(agoraLocal().slice(0, 10));
+    const [feitos, agenda] = await Promise.all([
+      sb.from('registros_tutoria').select('id', { count: 'exact', head: true }).gte('data', segunda).lte('data', somarDias(segunda, 6)),
+      sb.rpc('agenda_tutoria'),
+    ]);
+    if (feitos.count || agenda.data?.length) tutoria = `${qtdAtendimentos(feitos.count)} na semana, ${agenda.data?.length || 0} agendado${agenda.data?.length === 1 ? '' : 's'}`;
     const r = await sb.from('ocorrencias').select('id', { count: 'exact', head: true }).in('tipo', TIPOS_SALA).is('encaminhado_em', null);
     pendentes = r.count || 0;
   }
@@ -262,7 +268,7 @@ async function telaInicio() {
       <a href="#registro"><span class="ic">📋</span><strong>Registro diário</strong><small>Atraso, saída, sala de aula</small></a>
       <a href="#historico"><span class="ic">🔎</span><strong>Histórico</strong><small>Ocorrências e totais</small></a>
       <a href="#oficios"><span class="ic">📝</span><strong>Ofícios</strong><small>Conselho Tutelar</small></a>
-      ${souGestor() ? '<a href="#tutoria"><span class="ic">🤝</span><strong>Tutoria</strong><small>Alunos de cada tutor</small></a>' : ''}
+      ${souGestor() ? `<a href="#tutoria"><span class="ic">🤝</span><strong>Tutoria</strong><small>${tutoria}</small></a>` : ''}
       <a href="#relatorios"><span class="ic">📊</span><strong>Relatórios</strong><small>Bimestral em PDF</small></a>
       ${souAdmin() ? `
       <a href="#escola"><span class="ic">🏫</span><strong>Dados da escola</strong><small>Cabeçalho, logo, diretor</small></a>
@@ -919,10 +925,10 @@ async function dadosTutoria() {
     buscarTudo('professores', 'id,nome,disciplina,perfil_id', 'nome'),
     buscarTudo('estudantes', 'id,nome,ra,serie,ativo', 'nome'),
     buscarTudo('tutorias', 'estudante_id,professor_id', 'estudante_id'),
-    buscarTudo('registros_tutoria', 'estudante_id'),
+    buscarTudo('registros_tutoria', 'estudante_id,autor_id,data,horario,tipos'),
   ]);
   const atendimentos = contarAtendimentos(registros);
-  return { professores, alunos, atendimentos, ...agruparTutorias(professores, alunos, tutorias) };
+  return { professores, alunos, atendimentos, registros, ...agruparTutorias(professores, alunos, tutorias) };
 }
 
 const qtdAlunos = (n) => (n === 1 ? '1 aluno' : `${n} alunos`);
@@ -932,7 +938,13 @@ async function telaTutoria(idProfessor) {
   if (!souGestor()) { location.hash = '#inicio'; return; }
   if (idProfessor) return telaTutor(idProfessor);
   telaCabecalho('Tutoria', true);
-  const { professores, grupos, semTutor, atendimentos } = await dadosTutoria();
+  const [{ professores, alunos, grupos, semTutor, atendimentos, registros }, { data: agenda, error }, nomes] = await Promise.all([
+    dadosTutoria(), sb.rpc('agenda_tutoria'), carregarNomes()]);
+  if (error) throw error;
+  const segunda = segundaDaSemana(agoraLocal().slice(0, 10));
+  const nestaSemana = registros.filter((x) => x.data >= segunda && x.data <= somarDias(segunda, 6)).length;
+  const aluno = new Map(alunos.map((a) => [a.id, a]));
+  const ultimos = registros.sort((a, b) => (b.data + b.horario).localeCompare(a.data + a.horario)).slice(0, 5);
   const semConta = professores.filter((p) => grupos.get(p.id).length && !p.perfil_id);
   const totalDo = (p) => grupos.get(p.id).reduce((n, a) => n + (atendimentos.get(a.id) || 0), 0);
   $tela.innerHTML = `
@@ -941,10 +953,19 @@ async function telaTutoria(idProfessor) {
         <div><strong>${professores.length}</strong><span>professores</span></div>
         <div><strong>${[...grupos.values()].reduce((s, g) => s + g.length, 0)}</strong><span>com tutor</span></div>
         <div><strong>${semTutor.length}</strong><span>sem tutor</span></div>
+        <div><strong>${nestaSemana}</strong><span>atendimentos nesta semana</span></div>
+        <div><strong>${registros.length}</strong><span>atendimentos no total</span></div>
+        <div><strong>${agenda.length}</strong><span>encontros agendados</span></div>
       </div>
       <a class="botao${professores.length ? ' secundario' : ''}" href="#professores">📥 ${professores.length ? 'Adicionar professores' : 'Subir a planilha de professores'}</a>
-      ${professores.length ? '<a class="botao secundario" href="#resumo-tutoria">📊 Atendimentos da semana</a>' : ''}
+      ${professores.length ? '<a class="botao secundario" href="#resumo-tutoria/${segunda}">📊 Atendimentos por aluno na semana</a>' : ''}
     </div>
+    <div class="cartao"><h2>Últimos atendimentos</h2>
+      ${ultimos.length ? `<ul class="lista">${ultimos.map((x) => `<li><a class="bloco" href="#tutoria-aluno/${x.estudante_id}">
+        <div class="linha"><span class="nome">${esc(aluno.get(x.estudante_id)?.nome)}</span><span class="detalhe">${dataBR(x.data)} às ${esc(x.horario.slice(0, 5))}</span></div>
+        <div class="detalhe">${esc(x.tipos.join(', '))} · por ${esc(nomes[x.autor_id]?.nome || 'Sem nome')}</div></a></li>`).join('')}</ul>
+        <p class="suave">Toque no atendimento para ler a ficha.</p>` : '<p class="suave">Nenhum atendimento registrado ainda.</p>'}</div>
+    <div id="agenda"></div>
     ${semConta.length ? `<div class="cartao alerta"><h2>Falta ligar a conta</h2>
       <p>${semConta.map((p) => `<a href="#tutoria/${p.id}">${esc(p.nome)}</a>`).join(', ')} ${semConta.length === 1 ? 'tem' : 'têm'} alunos, mas ainda sem conta ligada.
       Sem ela, o professor não vê os tutorados, a agenda nem as fichas.</p></div>` : ''}
@@ -956,8 +977,8 @@ async function telaTutoria(idProfessor) {
         <span class="etiqueta ${grupos.get(p.id).length ? 'verde' : ''}">${qtdAlunos(grupos.get(p.id).length)}</span></div></button></li>`).join('')}</ul>`
       : '<p class="suave">Nenhum professor na lista ainda.</p>'}
     </div>
-    <div id="agenda"></div><div id="push"></div>`;
-  cartaoAgenda({ comTutor: true });
+    <div id="push"></div>`;
+  cartaoAgenda({ comTutor: true, maximo: 5 });
   cartaoPush(PUSH_GESTOR);
   $tela.querySelectorAll('button.item').forEach((b) => { b.onclick = () => { location.hash = '#tutoria/' + b.dataset.id; }; });
 }
@@ -1132,7 +1153,7 @@ async function telaTutoriaAluno(id) {
 
 // ------------------------------------------------------------------ agenda de tutoria
 // Mostra os próximos encontros em #agenda. Com "alunos", o tutor também agenda, remarca e cancela.
-async function cartaoAgenda({ idAluno, idProfessor, comTutor, alunos } = {}) {
+async function cartaoAgenda({ idAluno, idProfessor, comTutor, alunos, maximo = Infinity } = {}) {
   const box = $('#agenda');
   if (!box) return;
   const { data, error } = await sb.rpc('agenda_tutoria');
@@ -1165,7 +1186,7 @@ async function cartaoAgenda({ idAluno, idProfessor, comTutor, alunos } = {}) {
   };
   box.innerHTML = `<div class="cartao"><h2>Próximos encontros (${lista.length})</h2>
     ${alunos ? '<button class="botao" id="novoAg" style="margin:0 0 8px">📅 Agendar tutoria</button>' : ''}
-    ${lista.length ? `<ul class="lista">${lista.map((g) => `<li>
+    ${lista.length ? `<ul class="lista">${lista.slice(0, maximo).map((g) => `<li>
       <div class="linha"><span class="nome">${dataBR(g.data)} às ${esc(g.horario.slice(0, 5))}</span>
         ${g.data < hoje ? '<span class="etiqueta vermelha">sem ficha</span>' : g.data === hoje ? '<span class="etiqueta verde">hoje</span>' : ''}</div>
       ${idAluno ? '' : `<div>${esc(g.nome)} <span class="detalhe">· ${esc(g.serie || 'sem série')}</span></div>`}
@@ -1173,7 +1194,8 @@ async function cartaoAgenda({ idAluno, idProfessor, comTutor, alunos } = {}) {
       ${g.observacao ? `<div class="detalhe texto-livre">${esc(g.observacao)}</div>` : ''}
       ${alunos ? `<button class="link acao" data-ag="ficha" data-id="${g.id}">Preencher a ficha</button>
         <button class="link acao" data-ag="remarcar" data-id="${g.id}">Remarcar</button>
-        <button class="link acao" data-ag="cancelar" data-id="${g.id}">Cancelar</button>` : ''}</li>`).join('')}</ul>`
+        <button class="link acao" data-ag="cancelar" data-id="${g.id}">Cancelar</button>` : ''}</li>`).join('')}</ul>
+      ${lista.length > maximo ? `<p class="suave">E mais ${lista.length - maximo}. Abra o professor para ver todos os dele.</p>` : ''}`
     : '<p class="suave">Nenhum encontro agendado.</p>'}</div>`;
   $('#novoAg')?.addEventListener('click', () => formulario());
   box.querySelectorAll('[data-ag]').forEach((b) => {
