@@ -138,3 +138,4 @@ label.caixa input { width: 22px; height: 22px; margin: 0; }
 .link.acao { font-size: .85rem; padding: 6px 14px 4px 0; }
 details.cartao[open] summary { margin-bottom: 8px; }
 .cartao.alerta { border-color: #f6ad55; background: #fffaf0; }
+.lista a.bloco { display: block; color: var(--texto); }
