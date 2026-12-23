@@ -1,7 +1,7 @@
-// Service worker simples: permite instalar o app e guarda as telas para abrir mais rápido.
+// Service worker: permite instalar o app, guarda as telas para abrir mais rápido e recebe as notificações.
 // Os dados sempre vêm da internet (o app funciona online).
-const CACHE = 'cj-v18';
-const ARQUIVOS = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/importacao.js', 'js/ocorrencias.js', 'js/documentos.js', 'js/filtros.js', 'js/config.js', 'manifest.webmanifest', 'icons/icone-192.png'];
+const CACHE = 'cj-v19';
+const ARQUIVOS = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/importacao.js', 'js/ocorrencias.js', 'js/documentos.js', 'js/filtros.js', 'js/tutoria.js', 'js/contatos.js', 'js/push.js', 'js/config.js', 'manifest.webmanifest', 'icons/icone-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ARQUIVOS)).then(() => self.skipWaiting()));
@@ -21,3 +21,4 @@ self.addEventListener('fetch', (e) => {
     }).catch(() => caches.match(e.request))
   );
 });
+importScripts('js/push-sw.js');

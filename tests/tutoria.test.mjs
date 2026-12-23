@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { lerProfessores, agruparTutorias, contarAtendimentos, semanaAnterior, segundaDaSemana, somarDias } from '../teste/js/tutoria.js';
+import { lerProfessores, agruparTutorias, contarAtendimentos, semanaAnterior, segundaDaSemana, somarDias } from '../js/tutoria.js';
 
 const nomes = (r) => r.professores.map((p) => p.nome);
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { separarContatos, csvGoogle } from '../teste/js/contatos.js';
+import { separarContatos, csvGoogle } from '../js/contatos.js';
 
 const r = separarContatos([
   { nome: 'João "Jota" da Silva', ra: '114514302', telefone: '(11) 98888-7777' },

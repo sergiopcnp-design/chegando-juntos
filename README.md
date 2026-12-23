@@ -41,7 +41,7 @@ Opção recomendada, **GitHub Pages**:
 - Ninguém cria conta sem ter sido autorizado pelo administrador.
 - Cada pessoa só vê dados da própria escola (regras no banco, não só na tela).
 - O administrador pode bloquear o acesso de alguém a qualquer momento em **Usuários**.
-- Os dados ficam no servidor do Supabase em São Paulo.
+- Os dados ficam no servidor do Supabase nos Estados Unidos (us-east-1).
 
 ## Ambiente de teste (`teste/`)
 Cópia completa do app em <https://diariodagestao.app.br/teste/>, ligada a outro projeto do Supabase (`diario-da-gestao-teste`), só com alunos fictícios. Funções novas são feitas e testadas ali primeiro.
