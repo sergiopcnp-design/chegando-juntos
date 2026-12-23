@@ -354,7 +354,7 @@ async function telaAluno(id) {
   telaCabecalho('Ficha do estudante', true);
   const [{ data: a, error }, { data: ocs, error: e2 }] = await Promise.all([
     sb.from('estudantes').select('*').eq('id', id).single(),
-    sb.from('ocorrencias').select('id,tipo,observacao,disciplina,ocorrido_em,registrado_por,encaminhado_em,encaminhamento').eq('estudante_id', id).order('ocorrido_em', { ascending: false }),
+    sb.from('ocorrencias').select('id,tipo,observacao,disciplina,ocorrido_em,registrado_por,encaminhado_em,encaminhamento,enviado_tutor_em').eq('estudante_id', id).order('ocorrido_em', { ascending: false }),
   ]);
   if (error || e2) throw error || e2;
   await carregarNomes();
@@ -435,6 +435,7 @@ function listaOcorrencias(ocs, comAluno) {
     ${o.disciplina ? `<div class="detalhe" style="margin-top:4px">📚 ${esc(o.disciplina)}</div>` : ''}
     ${ehSala(o.tipo) ? (o.encaminhado_em ? `<div class="detalhe" style="margin-top:4px;color:#22663f">✔️ Encaminhada em ${dataHora(o.encaminhado_em)}${o.encaminhamento ? ': ' + esc(o.encaminhamento) : ''}</div>`
       : '<div class="detalhe" style="margin-top:4px;color:#9b2c2c">⏳ Aguardando encaminhamento da gestão</div>') : ''}
+    ${o.enviado_tutor_em ? `<div class="detalhe" style="margin-top:4px">🧭 Encaminhada ao tutor em ${dataHora(o.enviado_tutor_em)}</div>` : ''}
     ${o.observacao ? `<div class="detalhe" style="margin-top:4px">${esc(o.observacao)}</div>` : ''}
     ${souAdmin() ? `<button class="link" data-apagar="${o.id}" style="font-size:.8rem;padding:4px 0">Apagar</button>` : ''}
   </li>`).join('')}</ul>`;
@@ -513,7 +514,7 @@ async function telaRegistro(idAluno) {
     const btn = ev.submitter; btn.disabled = true;
     const tipo = $('#tipo').value;
     try {
-      const { error } = await sb.from('ocorrencias').insert({
+      const { data: nova, error } = await sb.from('ocorrencias').insert({
         escola_id: estado.perfil.escola_id,
         estudante_id: aluno.id,
         tipo,
@@ -521,16 +522,18 @@ async function telaRegistro(idAluno) {
         disciplina: ehSala(tipo) ? lerDisciplina() : null,
         ocorrido_em: new Date($('#quando').value).toISOString(),
         registrado_por: estado.usuario.id,
-      });
+      }).select('id').single();
       if (error) throw error;
       aviso('✅ Ocorrência registrada.');
       if (souProfessor()) {
         $('#form').hidden = true;
         $('#depois').innerHTML = `<div class="cartao"><p><strong>${esc(tipo)}</strong> registrada para ${esc(aluno.nome)}.</p>
+          <div id="paraTutor"></div>
           <button class="botao" id="outro">Registrar outra ocorrência</button>
           <a class="botao secundario" href="#minhas">Ver meus registros</a></div>`;
         $('#outro').onclick = () => telaRegistro();
         $('#obs').value = '';
+        botaoTutor(nova.id);
         return;
       }
       const link = linkWhats(aluno.telefone, mensagemWhats(tipo, aluno.nome));
@@ -539,10 +542,12 @@ async function telaRegistro(idAluno) {
         <p><strong>${esc(tipo)}</strong> registrada para ${esc(aluno.nome)}.</p>
         ${link ? `<a class="botao verde" href="${esc(link)}" target="_blank" rel="noopener">💬 Avisar a família pelo WhatsApp</a>`
                : '<p class="suave" style="margin-top:8px">Sem telefone válido no cadastro para enviar WhatsApp.</p>'}
+        <div id="paraTutor"></div>
         <a class="botao secundario" href="#aluno/${aluno.id}">Ver ficha do estudante</a>
         <button class="botao secundario" id="outro">Registrar outro estudante</button></div>`;
       $('#outro').onclick = () => telaRegistro();
       $('#obs').value = '';
+      botaoTutor(nova.id);
     } catch (e) {
       aviso(traduzErro(e), true);
     } finally { btn.disabled = false; }
@@ -551,6 +556,28 @@ async function telaRegistro(idAluno) {
   $('#tipo').onchange = () => { $('#discBox').hidden = !ehSala($('#tipo').value); };
   ligarDisciplina();
   if (aluno) escolher(aluno); else $('#busca').focus();
+}
+
+// Depois de registrar: mandar a ocorrência ao tutor do aluno
+async function botaoTutor(idOcorrencia) {
+  const box = $('#paraTutor');
+  const { data, error } = await sb.rpc('tutor_da_ocorrencia', { p_ocorrencia: idOcorrencia });
+  if (error) { box.innerHTML = '<p class="suave" style="margin-top:12px">Não consegui ver quem é o tutor deste aluno.</p>'; return; }
+  const [t] = data;
+  const nota = (html) => { box.innerHTML = `<p class="suave" style="margin-top:12px">${html}</p>`; };
+  if (!t) return nota(`Este aluno ainda não tem tutor.${souGestor() ? ' <a href="#tutoria">Escolher em Tutoria</a>' : ''}`);
+  if (t.perfil_id === estado.usuario.id) return nota('Você é o tutor deste aluno.');
+  if (!t.perfil_id) {
+    return nota(`O tutor, ${esc(t.professor)}, ainda não tem conta ligada e não pode ser avisado.${souGestor() ? ` <a href="#tutoria/${t.professor_id}">Ligar a conta</a>` : ''}`);
+  }
+  box.innerHTML = `<button class="botao" id="btTutor">🧭 Encaminhar para o tutor (${esc(t.professor)})</button>`;
+  $('#btTutor').onclick = async () => {
+    $('#btTutor').disabled = true;
+    const { error: e } = await sb.rpc('encaminhar_ao_tutor', { p_ocorrencia: idOcorrencia });
+    if (e) { $('#btTutor').disabled = false; return aviso(traduzErro(e), true); }
+    nota(`✔️ Encaminhada para o tutor, ${esc(t.professor)}.`);
+    aviso('Ocorrência encaminhada para o tutor.');
+  };
 }
 
 // ------------------------------------------------------------------ meus registros (professor)
@@ -1307,6 +1334,7 @@ async function cartaoOcorrenciasTutorados(maximo) {
       <div class="linha"><span class="nome">${esc(o.nome)}</span>${o.novo ? '<span class="etiqueta vermelha">novo</span>' : ''}</div>
       <div>${esc(o.tipo)}</div>
       <div class="detalhe">${dataHora(o.ocorrido_em)} · por ${esc(o.autor)}</div>
+      ${o.enviado_tutor_em ? '<div class="detalhe">🧭 Encaminhada para você</div>' : ''}
       ${o.encaminhado_em ? '<div class="detalhe" style="color:#22663f">✔️ Encaminhada pela gestão</div>' : ''}</a></li>`).join('')}</ul>
       ${maximo && data.length > maximo ? '<a class="link" href="#tutorados">Ver todas</a>' : ''}`
     : '<p class="suave">Nenhuma ocorrência registrada para os seus tutorados.</p>'}</div>`;
@@ -1344,6 +1372,7 @@ async function telaTutorados(id) {
         <div class="linha"><span class="etiqueta">${esc(o.tipo)}</span><span class="detalhe">${dataHora(o.ocorrido_em)}</span></div>
         <div class="detalhe" style="margin-top:4px">Registrada por ${esc(o.autor)}${o.disciplina ? ' · ' + esc(o.disciplina) : ''}</div>
         ${o.observacao ? `<div style="margin-top:4px">${esc(o.observacao)}</div>` : ''}
+        ${o.enviado_tutor_em ? `<div class="detalhe" style="margin-top:4px">🧭 Encaminhada para você em ${dataHora(o.enviado_tutor_em)}</div>` : ''}
         ${ehSala(o.tipo) ? (o.encaminhado_em ? `<div class="detalhe" style="margin-top:4px;color:#22663f">✔️ Encaminhada em ${dataHora(o.encaminhado_em)}${o.encaminhamento ? ': ' + esc(o.encaminhamento) : ''}</div>`
           : '<div class="detalhe" style="margin-top:4px">⏳ Aguardando a gestão</div>') : ''}</li>`).join('')}</ul>`
       : '<p class="suave">Nenhuma ocorrência registrada.</p>'}</div>
@@ -1386,7 +1415,7 @@ async function telaAvisos() {
   if (error) throw error;
   $tela.innerHTML = `<div class="cartao"><h2>Avisos dos meus tutorados</h2>
     ${data.length ? `<ul class="lista">${data.map((v) => `<li><button class="item" data-id="${v.estudante_id}">
-      <div class="linha"><span class="etiqueta ${v.lido_em ? '' : 'vermelha'}">${v.momento === 'encaminhada' ? 'Encaminhada pela gestão' : 'Nova ocorrência'}</span>
+      <div class="linha"><span class="etiqueta ${v.lido_em ? '' : 'vermelha'}">${{ encaminhada: 'Encaminhada pela gestão', atencao: 'Encaminhada para você' }[v.momento] || 'Nova ocorrência'}</span>
         <span class="detalhe">${dataHora(v.criado_em)}</span></div>
       <div class="nome" style="margin-top:6px">${esc(v.nome)} <span class="detalhe">· ${esc(v.serie || '')}</span></div>
       <div class="detalhe">${esc(v.tipo)}</div></button></li>`).join('')}</ul>
