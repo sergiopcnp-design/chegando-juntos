@@ -22,6 +22,7 @@ const SERVICOS = /(^|\.)(googleapis\.com|push\.apple\.com|push\.services\.mozill
 const MENSAGENS: Record<string, { corpo: string; destino: string }> = {
   registrada: { corpo: 'Há uma nova ocorrência de um tutorado seu.', destino: '#avisos' },
   encaminhada: { corpo: 'A gestão encaminhou uma ocorrência de um tutorado seu.', destino: '#avisos' },
+  atencao: { corpo: 'Pediram a sua atenção para uma ocorrência de um tutorado seu.', destino: '#avisos' },
   resumo: { corpo: 'O resumo dos atendimentos de tutoria da semana passada está pronto.', destino: '#resumo-tutoria' },
 };
 

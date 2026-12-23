@@ -82,11 +82,15 @@ grant select, insert, update, delete on public.professores, public.tutorias to a
 -- ---------------------------------------------------------------------
 -- 2. Avisos ao tutor: um quando a ocorrência é registrada, outro quando a gestão encaminha
 -- ---------------------------------------------------------------------
+-- Ocorrência mandada ao tutor por alguém da equipe (diferente do encaminhamento da gestão)
+alter table public.ocorrencias add column if not exists enviado_tutor_em timestamptz;
+alter table public.ocorrencias add column if not exists enviado_tutor_por uuid references auth.users(id) on delete set null;
+
 create table if not exists public.avisos_tutor (
   id             uuid primary key default gen_random_uuid(),
   perfil_id      uuid not null references public.perfis(id) on delete cascade,
   ocorrencia_id  uuid not null references public.ocorrencias(id) on delete cascade,
-  momento        text not null check (momento in ('registrada', 'encaminhada')),
+  momento        text not null check (momento in ('registrada', 'encaminhada', 'atencao')),
   criado_em      timestamptz not null default now(),
   lido_em        timestamptz,
   push_em        timestamptz,
@@ -123,6 +127,32 @@ drop trigger if exists ocorrencias_avisar_tutor on public.ocorrencias;
 create trigger ocorrencias_avisar_tutor after insert or update of encaminhado_em on public.ocorrencias
   for each row execute function public.avisar_tutor();
 
+-- Quem pode mandar uma ocorrência ao tutor: a equipe da escola, ou o professor que a registrou
+create or replace function public.tutor_da_ocorrencia(p_ocorrencia uuid)
+returns table (professor_id uuid, professor text, perfil_id uuid, enviado boolean)
+language sql stable security definer set search_path = public as $$
+  select p.id, p.nome, p.perfil_id, o.enviado_tutor_em is not null
+  from public.ocorrencias o
+  join public.tutorias t on t.estudante_id = o.estudante_id
+  join public.professores p on p.id = t.professor_id
+  where o.id = p_ocorrencia and o.escola_id = public.minha_escola()
+    and (not public.sou_professor() or o.registrado_por = auth.uid())
+$$;
+
+create or replace function public.encaminhar_ao_tutor(p_ocorrencia uuid)
+returns text language plpgsql security definer set search_path = public as $$
+declare t record;
+begin
+  select * into t from public.tutor_da_ocorrencia(p_ocorrencia);
+  if not found then raise exception 'Este aluno ainda não tem tutor.'; end if;
+  if t.perfil_id is null then raise exception 'O tutor ainda não tem conta ligada no app.'; end if;
+  if t.enviado then return t.professor; end if;
+  update public.ocorrencias set enviado_tutor_em = now(), enviado_tutor_por = auth.uid() where id = p_ocorrencia;
+  insert into public.avisos_tutor (perfil_id, ocorrencia_id, momento)
+  values (t.perfil_id, p_ocorrencia, 'atencao') on conflict do nothing;
+  return t.professor;
+end $$;
+
 create or replace function public.meus_tutorados()
 returns table (id uuid, nome text, ra text, dig_ra text, serie text, ocorrencias bigint, novos bigint)
 language sql stable security definer set search_path = public as $$
@@ -137,10 +167,10 @@ $$;
 
 create or replace function public.ocorrencias_do_tutorado(p_estudante uuid)
 returns table (id uuid, tipo text, observacao text, disciplina text, ocorrido_em timestamptz,
-               autor text, encaminhado_em timestamptz, encaminhamento text)
+               autor text, encaminhado_em timestamptz, encaminhamento text, enviado_tutor_em timestamptz)
 language sql stable security definer set search_path = public as $$
   select o.id, o.tipo, o.observacao, o.disciplina, o.ocorrido_em,
-         coalesce(p.nome, 'Sem nome'), o.encaminhado_em, o.encaminhamento
+         coalesce(p.nome, 'Sem nome'), o.encaminhado_em, o.encaminhamento, o.enviado_tutor_em
   from public.ocorrencias o left join public.perfis p on p.id = o.registrado_por
   where o.estudante_id = p_estudante and o.escola_id = public.minha_escola() and public.sou_tutor_de(p_estudante)
   order by o.ocorrido_em desc
@@ -149,10 +179,11 @@ $$;
 -- Últimas ocorrências de todos os tutorados, registradas por qualquer pessoa
 create or replace function public.ocorrencias_dos_meus_tutorados(limite int default 30)
 returns table (id uuid, estudante_id uuid, nome text, serie text, tipo text, observacao text, disciplina text,
-               ocorrido_em timestamptz, autor text, encaminhado_em timestamptz, encaminhamento text, novo boolean)
+               ocorrido_em timestamptz, autor text, encaminhado_em timestamptz, encaminhamento text,
+               enviado_tutor_em timestamptz, novo boolean)
 language sql stable security definer set search_path = public as $$
   select o.id, e.id, e.nome, e.serie, o.tipo, o.observacao, o.disciplina, o.ocorrido_em,
-         coalesce(p.nome, 'Sem nome'), o.encaminhado_em, o.encaminhamento,
+         coalesce(p.nome, 'Sem nome'), o.encaminhado_em, o.encaminhamento, o.enviado_tutor_em,
          exists (select 1 from public.avisos_tutor a
                  where a.ocorrencia_id = o.id and a.perfil_id = auth.uid() and a.lido_em is null)
   from public.ocorrencias o
@@ -401,11 +432,13 @@ select cron.schedule('resumo-semanal-tutoria', '0 10 * * 1', 'select public.gera
 -- 5. Permissões e endereço da função
 -- ---------------------------------------------------------------------
 revoke all on function public.conta_da_minha_escola(uuid), public.sou_tutor_de(uuid), public.avisar_tutor(),
-  public.meus_tutorados(), public.ocorrencias_do_tutorado(uuid), public.ocorrencias_dos_meus_tutorados(int), public.meus_avisos(), public.marcar_avisos_lidos(uuid),
+  public.meus_tutorados(), public.tutor_da_ocorrencia(uuid), public.encaminhar_ao_tutor(uuid),
+  public.ocorrencias_do_tutorado(uuid), public.ocorrencias_dos_meus_tutorados(int), public.meus_avisos(), public.marcar_avisos_lidos(uuid),
   public.registros_do_aluno(uuid), public.agenda_tutoria(), public.salvar_inscricao_push(text, text, text), public.remover_inscricao_push(text),
   public.enviar_push_do_aviso() from public, anon;
 revoke all on function public.gerar_resumos_tutoria() from public, anon, authenticated;
 grant execute on function public.conta_da_minha_escola(uuid), public.sou_tutor_de(uuid), public.meus_tutorados(),
+  public.tutor_da_ocorrencia(uuid), public.encaminhar_ao_tutor(uuid),
   public.ocorrencias_do_tutorado(uuid), public.ocorrencias_dos_meus_tutorados(int), public.meus_avisos(), public.marcar_avisos_lidos(uuid),
   public.registros_do_aluno(uuid), public.agenda_tutoria(), public.salvar_inscricao_push(text, text, text), public.remover_inscricao_push(text) to authenticated;
 
