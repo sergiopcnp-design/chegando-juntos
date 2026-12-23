@@ -39,6 +39,7 @@ function traduzErro(e) {
   if (/already registered|already been registered/i.test(m)) return 'Este e-mail já tem conta. Use "Entrar".';
   if (/Password should be at least/i.test(m)) return 'A senha precisa ter pelo menos 6 caracteres.';
   if (/Email not confirmed/i.test(m)) return 'Confirme seu e-mail pelo link que enviamos antes de entrar.';
+  if (/schema cache/i.test(m)) return 'O app foi atualizado. Copie o que você escreveu, recarregue a página e tente de novo.';
   if (/Failed to fetch|NetworkError/i.test(m)) return 'Sem conexão com a internet.';
   return m;
 }
