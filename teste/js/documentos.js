@@ -319,6 +319,55 @@ export async function gerarRelatorioBimestral(d) {
   return doc.output('blob');
 }
 
+// ------------------------------------------------------------------ Lista de tutorados por professor
+// d = { escola, umaPorFolha, listas: [{ nome, disciplina, semTutor, alunos: [{ nome, ra, serie }] }] }
+export async function gerarListaTutorados(d) {
+  await carregarScript(LIBS.jspdf);
+  await carregarScript(LIBS.autotable);
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+  const azul = [15, 76, 129];
+  const escola = doc.setFont('helvetica', 'bold').setFontSize(11).splitTextToSize(d.escola.cabecalho || d.escola.nome || '', 180);
+  const topo = 23 + escola.length * 5;
+
+  // Cabeçalho da escola em toda folha: cada uma pode ser entregue separada
+  const cabecalho = () => {
+    doc.setFillColor(...azul); doc.rect(0, 0, 210, 14, 'F');
+    doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(12);
+    doc.text(d.listas.every((p) => p.semTutor) ? 'TUTORIA: ALUNOS SEM TUTOR' : 'TUTORIA: LISTA DE TUTORADOS', 15, 9.5);
+    doc.setTextColor(0, 0, 0); doc.setFontSize(11);
+    doc.text(escola, 15, 22);
+  };
+
+  let y = topo;
+  d.listas.forEach((p, i) => {
+    // Não deixar o nome do professor sozinho no fim da folha
+    if (i && (d.umaPorFolha || y > 245)) { doc.addPage(); y = topo; }
+    const detalhe = `${p.disciplina ? p.disciplina + ' - ' : ''}${p.alunos.length} ${p.semTutor ? 'aluno' : 'tutorado'}${p.alunos.length === 1 ? '' : 's'}`;
+    doc.autoTable({
+      startY: y,
+      // O nome do tutor vai no cabeçalho da tabela para se repetir quando a lista continua em outra folha
+      head: [[{ content: `${p.semTutor ? '' : 'Tutor(a): '}${p.nome}\n${detalhe}`, colSpan: 4, styles: { fillColor: [232, 239, 246], textColor: 20, fontSize: 11, halign: 'left' } }],
+        ['Nº', 'Estudante', 'RA', 'Turma']],
+      body: p.alunos.map((a, n) => [String(n + 1), a.nome, a.ra || '-', a.serie || '-']),
+      theme: 'grid', headStyles: { fillColor: azul, fontSize: 9.5 }, styles: { fontSize: 9.5 }, rowPageBreak: 'avoid',
+      columnStyles: { 0: { cellWidth: 12, halign: 'center' }, 2: { cellWidth: 36 }, 3: { cellWidth: 28 } },
+      margin: { top: topo, left: 15, right: 15, bottom: 16 },
+    });
+    y = doc.lastAutoTable.finalY + 9;
+  });
+
+  const n = doc.getNumberOfPages();
+  for (let p = 1; p <= n; p++) {
+    doc.setPage(p);
+    cabecalho();
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(120);
+    doc.text(`Emitido em ${new Date().toLocaleDateString('pt-BR')}`, 15, 290);
+    doc.text(`Página ${p} de ${n}`, 195, 290, { align: 'right' });
+  }
+  return doc.output('blob');
+}
+
 // ------------------------------------------------------------------ Relatório individual (atendimento aos pais)
 // d = { escola, aluno: {nome, ra, dig_ra, serie, data_nascimento?, responsavel?, telefone?, mae?},
 //       periodo: {de, ate} | null, ocorrencias: [{tipo, disciplina, autor, observacao, ocorrido_em, encaminhamento}],
