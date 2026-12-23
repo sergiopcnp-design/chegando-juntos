@@ -234,6 +234,7 @@ async function telaInicio() {
     $tela.innerHTML = `
       <div class="cartao"><p>Olá${estado.perfil.nome ? ', ' + esc(estado.perfil.nome) : ''}!</p>
         <p class="suave">Registre aqui as ocorrências de sala de aula. A gestão da escola acompanha os registros.</p></div>
+      ${tutorados?.length ? await cartaoOcorrenciasTutorados(3) : ''}
       <nav class="menu">
         ${cartaoTutorados}
         <a href="#registro"><span class="ic">📋</span><strong>Registrar ocorrência</strong><small>Sala de aula</small></a>
@@ -1296,17 +1297,33 @@ async function cartaoRegistros(idAluno) {
 }
 
 // ------------------------------------------------------------------ meus tutorados e avisos (tutor)
+// Últimas ocorrências dos tutorados. Na tela inicial, "maximo" mostra só as primeiras.
+async function cartaoOcorrenciasTutorados(maximo) {
+  const { data, error } = await sb.rpc('ocorrencias_dos_meus_tutorados', { limite: maximo ? maximo + 1 : 30 });
+  if (error) throw error;
+  const lista = maximo ? data.slice(0, maximo) : data;
+  return `<div class="cartao"><h2>Ocorrências dos meus tutorados</h2>
+    ${lista.length ? `<ul class="lista">${lista.map((o) => `<li><a class="bloco" href="#tutorados/${o.estudante_id}">
+      <div class="linha"><span class="nome">${esc(o.nome)}</span>${o.novo ? '<span class="etiqueta vermelha">novo</span>' : ''}</div>
+      <div>${esc(o.tipo)}</div>
+      <div class="detalhe">${dataHora(o.ocorrido_em)} · por ${esc(o.autor)}</div>
+      ${o.encaminhado_em ? '<div class="detalhe" style="color:#22663f">✔️ Encaminhada pela gestão</div>' : ''}</a></li>`).join('')}</ul>
+      ${maximo && data.length > maximo ? '<a class="link" href="#tutorados">Ver todas</a>' : ''}`
+    : '<p class="suave">Nenhuma ocorrência registrada para os seus tutorados.</p>'}</div>`;
+}
+
 async function telaTutorados(id) {
   telaCabecalho('Meus tutorados', true);
   const { data, error } = await sb.rpc('meus_tutorados');
   if (error) throw error;
   if (!id) {
+    const ocorrencias = data.length ? await cartaoOcorrenciasTutorados() : '';
     $tela.innerHTML = `<div class="cartao"><h2>${qtdAlunos(data.length)}</h2>
       ${data.length ? `<ul class="lista">${data.map((a) => `<li><button class="item" data-id="${a.id}"><div class="linha">
         <div><div class="nome">${esc(a.nome)}</div><div class="detalhe">${esc(a.serie || 'sem série')} · ${a.ocorrencias === 1 ? '1 ocorrência' : `${a.ocorrencias} ocorrências`}</div></div>
         ${a.novos ? `<span class="etiqueta vermelha">${a.novos} novo${a.novos > 1 ? 's' : ''}</span>` : ''}</div></button></li>`).join('')}</ul>`
       : `<p>Sua conta ainda não tem tutorados. A agenda e as fichas aparecem aqui depois que a gestão fizer duas coisas em <b>Tutoria</b>, no seu nome:</p>
-        <p style="margin-top:8px">1. Escolher os seus alunos.<br>2. Em <b>Conta no app</b>, escolher a sua conta (${esc(estado.perfil.nome || estado.perfil.email)}).</p>`}</div>${data.length ? '<div id="agenda"></div><div id="push"></div>' : ''}`;
+        <p style="margin-top:8px">1. Escolher os seus alunos.<br>2. Em <b>Conta no app</b>, escolher a sua conta (${esc(estado.perfil.nome || estado.perfil.email)}).</p>`}</div>${ocorrencias}${data.length ? '<div id="agenda"></div><div id="push"></div>' : ''}`;
     cartaoPush();
     cartaoAgenda({ alunos: data });
     $tela.querySelectorAll('button.item').forEach((b) => { b.onclick = () => { location.hash = '#tutorados/' + b.dataset.id; }; });

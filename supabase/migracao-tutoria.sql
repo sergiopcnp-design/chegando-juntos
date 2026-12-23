@@ -146,6 +146,23 @@ language sql stable security definer set search_path = public as $$
   order by o.ocorrido_em desc
 $$;
 
+-- Últimas ocorrências de todos os tutorados, registradas por qualquer pessoa
+create or replace function public.ocorrencias_dos_meus_tutorados(limite int default 30)
+returns table (id uuid, estudante_id uuid, nome text, serie text, tipo text, observacao text, disciplina text,
+               ocorrido_em timestamptz, autor text, encaminhado_em timestamptz, encaminhamento text, novo boolean)
+language sql stable security definer set search_path = public as $$
+  select o.id, e.id, e.nome, e.serie, o.tipo, o.observacao, o.disciplina, o.ocorrido_em,
+         coalesce(p.nome, 'Sem nome'), o.encaminhado_em, o.encaminhamento,
+         exists (select 1 from public.avisos_tutor a
+                 where a.ocorrencia_id = o.id and a.perfil_id = auth.uid() and a.lido_em is null)
+  from public.ocorrencias o
+  join public.estudantes e on e.id = o.estudante_id
+  left join public.perfis p on p.id = o.registrado_por
+  where o.escola_id = public.minha_escola() and e.ativo and public.sou_tutor_de(e.id)
+  order by o.ocorrido_em desc
+  limit least(limite, 200)
+$$;
+
 create or replace function public.meus_avisos()
 returns table (id uuid, momento text, criado_em timestamptz, lido_em timestamptz,
                estudante_id uuid, nome text, serie text, tipo text)
@@ -384,12 +401,12 @@ select cron.schedule('resumo-semanal-tutoria', '0 10 * * 1', 'select public.gera
 -- 5. Permissões e endereço da função
 -- ---------------------------------------------------------------------
 revoke all on function public.conta_da_minha_escola(uuid), public.sou_tutor_de(uuid), public.avisar_tutor(),
-  public.meus_tutorados(), public.ocorrencias_do_tutorado(uuid), public.meus_avisos(), public.marcar_avisos_lidos(uuid),
+  public.meus_tutorados(), public.ocorrencias_do_tutorado(uuid), public.ocorrencias_dos_meus_tutorados(int), public.meus_avisos(), public.marcar_avisos_lidos(uuid),
   public.registros_do_aluno(uuid), public.agenda_tutoria(), public.salvar_inscricao_push(text, text, text), public.remover_inscricao_push(text),
   public.enviar_push_do_aviso() from public, anon;
 revoke all on function public.gerar_resumos_tutoria() from public, anon, authenticated;
 grant execute on function public.conta_da_minha_escola(uuid), public.sou_tutor_de(uuid), public.meus_tutorados(),
-  public.ocorrencias_do_tutorado(uuid), public.meus_avisos(), public.marcar_avisos_lidos(uuid),
+  public.ocorrencias_do_tutorado(uuid), public.ocorrencias_dos_meus_tutorados(int), public.meus_avisos(), public.marcar_avisos_lidos(uuid),
   public.registros_do_aluno(uuid), public.agenda_tutoria(), public.salvar_inscricao_push(text, text, text), public.remover_inscricao_push(text) to authenticated;
 
 -- TROQUE "SEU-PROJETO" pelo código do projeto (o mesmo que está em js/config.js)
