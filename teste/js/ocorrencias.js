@@ -40,12 +40,17 @@ export function mensagemWhats(tipo, nomeAluno, disciplina = '') {
   return `Prezada família,\n\nConstatamos oscilações na frequência escolar do(a) estudante *${nomeAluno}*. Solicitamos o comparecimento dos responsáveis à secretaria escolar para alinhamento das ações de Busca Ativa.\n\nAtenciosamente,\nDireção Escolar.`;
 }
 
-// Monta o link do WhatsApp; devolve null se o telefone não tiver DDD + número
-export function linkWhats(telefone, texto) {
+// Só os dígitos, com DDD e sem o 55; devolve null se o telefone não tiver DDD + número
+export function numeroBR(telefone) {
   let tel = String(telefone || '').replace(/\D/g, '');
   if (tel.startsWith('55') && tel.length >= 12) tel = tel.slice(2);
-  if (tel.length < 10 || tel.length > 11) return null;
-  return `https://wa.me/55${tel}?text=${encodeURIComponent(texto)}`;
+  return tel.length < 10 || tel.length > 11 ? null : tel;
+}
+
+// Monta o link do WhatsApp; devolve null se o telefone não tiver DDD + número
+export function linkWhats(telefone, texto) {
+  const tel = numeroBR(telefone);
+  return tel && `https://wa.me/55${tel}?text=${encodeURIComponent(texto)}`;
 }
 
 // Converte "AAAA-MM-DD" (data local) para início/fim do dia em ISO

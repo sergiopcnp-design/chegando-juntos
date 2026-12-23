@@ -5,6 +5,7 @@ import { lerLinhas, prepararGravacao, normalizarRA } from './importacao.js';
 import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS, gerarRelatorioBimestral, gerarRelatorioIndividual } from './documentos.js';
 import { filtrarAlunos, opcoesFiltros, anoDaSerie, camposFaltando } from './filtros.js';
 import { lerProfessores, agruparTutorias, contarAtendimentos, semanaAnterior, segundaDaSemana, somarDias, TIPOS_TUTORIA } from './tutoria.js';
+import { separarContatos, csvGoogle } from './contatos.js';
 import { temPush, ehIphone, pushLigado, ligarPush, desligarPush } from './push.js';
 import { TIPOS, TIPOS_SALA, opcoesTipos, ehSala, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia, proximaTurma } from './ocorrencias.js';
 
@@ -112,6 +113,7 @@ const rotas = {
   alunos: telaAlunos,
   aluno: telaAluno,
   importar: telaImportar,
+  contatos: telaContatos,
   escola: telaEscola,
   usuarios: telaUsuarios,
   registro: telaRegistro,
@@ -266,6 +268,7 @@ async function telaInicio() {
         <small>${pendentes ? `<b>${pendentes} pendente${pendentes > 1 ? 's' : ''}</b>` : 'Nenhum pendente'}</small></a>` : ''}
       <a href="#alunos"><span class="ic">🧑‍🎓</span><strong>Estudantes</strong><small>Buscar e ver a ficha</small></a>
       <a href="#importar"><span class="ic">📥</span><strong>Importar planilha</strong><small>Excel ou CSV</small></a>
+      <a href="#contatos"><span class="ic">📇</span><strong>Baixar contatos</strong><small>Alunos para o Google Contatos</small></a>
       <a href="#registro"><span class="ic">📋</span><strong>Registro diário</strong><small>Atraso, saída, sala de aula</small></a>
       <a href="#historico"><span class="ic">🔎</span><strong>Histórico</strong><small>Ocorrências e totais</small></a>
       <a href="#oficios"><span class="ic">📝</span><strong>Ofícios</strong><small>Conselho Tutelar</small></a>
@@ -1950,6 +1953,34 @@ async function lerArquivoPlanilha(arq) {
   }
   const wb = XLSX.read(buf, { type: 'array', cellDates: true });
   return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+}
+
+async function telaContatos() {
+  telaCabecalho('Baixar contatos', true);
+  $tela.innerHTML = '<p class="carregando">Carregando…</p>';
+  const alunos = (await buscarTudo('estudantes', 'id,nome,ra,serie,ativo,telefone', 'nome')).filter((a) => a.ativo);
+  const { prontos, semTelefone, invalidos } = separarContatos(alunos);
+  const fora = (titulo, lista) => (lista.length ? `<details style="margin-top:10px"><summary>${titulo}: ${lista.length}</summary>
+    <ul class="lista">${lista.map((a) => `<li><a class="item" href="#editar-aluno/${a.id}"><div class="nome">${esc(a.nome)}</div>
+      <div class="detalhe">${esc(a.serie || 'sem série')}${a.telefone ? ' · ' + esc(a.telefone) : ''}</div></a></li>`).join('')}</ul></details>` : '');
+  $tela.innerHTML = `
+    <div class="cartao">
+      <h2>Contatos para o Google</h2>
+      <p>${prontos.length} de ${qtdAlunos(alunos.length)} com telefone completo.</p>
+      <p class="suave" style="margin-top:6px">No contato, o nome é o nome completo do aluno e o sobrenome é o RA.</p>
+      <button class="botao" id="btContatos" ${prontos.length ? '' : 'disabled'}>📇 Baixar lista de contatos</button>
+    </div>
+    ${semTelefone.length || invalidos.length ? `<div class="cartao"><h2>Ficaram de fora</h2>
+      <p class="suave">Toque no aluno para completar o telefone.</p>
+      ${fora('Sem telefone', semTelefone)}${fora('Telefone sem DDD ou incompleto', invalidos)}</div>` : ''}
+    <div class="cartao"><h2>Como colocar no Google</h2>
+      <ol style="padding-left:20px">
+        <li>No computador, abra <a href="https://contacts.google.com" target="_blank" rel="noopener">contacts.google.com</a> com a conta da escola.</li>
+        <li>No menu à esquerda, toque em <b>Importar</b> e escolha o arquivo baixado.</li>
+        <li>Os contatos aparecem no celular que usa a mesma conta.</li>
+      </ol>
+      <p class="suave" style="margin-top:8px">Ao importar de novo, apague antes os contatos da importação anterior, para não ficarem repetidos.</p></div>`;
+  $('#btContatos').onclick = () => baixar(new Blob([csvGoogle(prontos)], { type: 'text/csv' }), `Contatos_alunos_${agoraLocal().slice(0, 10)}.csv`);
 }
 
 async function telaImportar() {
