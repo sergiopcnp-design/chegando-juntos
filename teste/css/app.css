@@ -12,6 +12,8 @@
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
+/* "hidden" vale sempre, mesmo em elementos com display próprio (label, .botao, .link) */
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
