@@ -227,8 +227,8 @@ async function telaInicio() {
   telaCabecalho('Diário da Gestão', false);
   const { data: tutorados } = await sb.rpc('meus_tutorados');
   const novos = (tutorados || []).reduce((n, a) => n + a.novos, 0);
-  const cartaoTutorados = tutorados?.length ? `<a href="#tutorados" class="${novos ? 'destaque' : ''}"><span class="ic">🧭</span><strong>Meus tutorados</strong>
-        <small>${novos ? `<b>${novos} aviso${novos > 1 ? 's' : ''} novo${novos > 1 ? 's' : ''}</b>` : qtdAlunos(tutorados.length)}</small></a>` : '';
+  const cartaoTutorados = tutorados?.length || souProfessor() ? `<a href="#tutorados" class="${novos ? 'destaque' : ''}"><span class="ic">🧭</span><strong>Meus tutorados</strong>
+        <small>${novos ? `<b>${novos} aviso${novos > 1 ? 's' : ''} novo${novos > 1 ? 's' : ''}</b>` : tutorados?.length ? `${qtdAlunos(tutorados.length)}, agenda e fichas` : 'Agenda e fichas'}</small></a>` : '';
   if (souProfessor()) {
     $tela.innerHTML = `
       <div class="cartao"><p>Olá${estado.perfil.nome ? ', ' + esc(estado.perfil.nome) : ''}!</p>
@@ -932,6 +932,7 @@ async function telaTutoria(idProfessor) {
   if (idProfessor) return telaTutor(idProfessor);
   telaCabecalho('Tutoria', true);
   const { professores, grupos, semTutor, atendimentos } = await dadosTutoria();
+  const semConta = professores.filter((p) => grupos.get(p.id).length && !p.perfil_id);
   const totalDo = (p) => grupos.get(p.id).reduce((n, a) => n + (atendimentos.get(a.id) || 0), 0);
   $tela.innerHTML = `
     <div class="cartao">
@@ -943,6 +944,9 @@ async function telaTutoria(idProfessor) {
       <a class="botao${professores.length ? ' secundario' : ''}" href="#professores">📥 ${professores.length ? 'Adicionar professores' : 'Subir a planilha de professores'}</a>
       ${professores.length ? '<a class="botao secundario" href="#resumo-tutoria">📊 Atendimentos da semana</a>' : ''}
     </div>
+    ${semConta.length ? `<div class="cartao alerta"><h2>Falta ligar a conta</h2>
+      <p>${semConta.map((p) => `<a href="#tutoria/${p.id}">${esc(p.nome)}</a>`).join(', ')} ${semConta.length === 1 ? 'tem' : 'têm'} alunos, mas ainda sem conta ligada.
+      Sem ela, o professor não vê os tutorados, a agenda nem as fichas.</p></div>` : ''}
     <div class="cartao">
       <h2>Professores</h2>
       ${professores.length ? `<p class="suave">Toque em um professor para ver e escolher os tutorados dele.</p>
@@ -967,6 +971,7 @@ async function telaTutor(id) {
   const outros = alunos.filter((a) => a.ativo && tutorDe.get(a.id) !== id);
   const { turmas } = opcoesFiltros(outros);
   const marcados = new Set();
+  estado.nomes = null; // a conta do professor pode ter sido criada agora há pouco
   const contas = Object.values(await carregarNomes()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
   const usadas = new Set(professores.filter((p) => p.id !== id).map((p) => p.perfil_id));
   $tela.innerHTML = `
@@ -979,9 +984,10 @@ async function telaTutor(id) {
         <button class="link" data-tirar="${a.id}" aria-label="Tirar ${esc(a.nome)} da tutoria">Tirar</button></li>`).join('')}</ul>` : ''}
     </div>
     <div id="agenda"></div>
-    <details class="cartao" ${prof.perfil_id ? '' : 'open'}>
+    <details class="cartao ${meus.length && !prof.perfil_id ? 'alerta' : ''}" ${prof.perfil_id ? '' : 'open'}>
       <summary><strong>Conta no app</strong></summary>
-      <p class="suave">Ligue o professor à conta dele para que ele veja todas as ocorrências dos tutorados e receba os avisos. Confira o nome antes de escolher.</p>
+      <p class="suave">Escolha a conta com que o professor entra no app. Sem ela, ele não vê os tutorados, a agenda nem as fichas. Confira o nome antes de escolher.</p>
+      ${contas.some((c) => c.papel === 'professor' && !usadas.has(c.id)) || prof.perfil_id ? '' : `<p class="suave" style="margin-top:8px">Não há conta de professor livre. ${souAdmin() ? 'Autorize o e-mail dele em <a href="#usuarios">Usuários</a>' : 'Peça ao administrador para autorizar o e-mail dele em Usuários'}. Depois ele entra em "Primeiro acesso" e a conta aparece aqui.</p>`}
       <label>Conta<select id="conta"><option value="">Sem conta ligada</option>${contas.filter((c) => !usadas.has(c.id)).map((c) =>
         `<option value="${c.id}" ${c.id === prof.perfil_id ? 'selected' : ''}>${esc(c.nome)} (${NOMES_PAPEL[c.papel] || esc(c.papel)})</option>`).join('')}</select></label>
     </details>
@@ -1054,6 +1060,7 @@ async function telaTutor(id) {
     const { error } = await sb.from('professores').update({ perfil_id: ev.target.value || null }).eq('id', id);
     if (error) { ev.target.value = prof.perfil_id || ''; return aviso(traduzErro(error), true); }
     prof.perfil_id = ev.target.value || null;
+    ev.target.closest('.cartao').classList.toggle('alerta', !!meus.length && !prof.perfil_id);
     aviso(prof.perfil_id ? 'Conta ligada ao professor.' : 'Conta desligada do professor.');
   };
   $('#excluir').onclick = async () => {
@@ -1275,7 +1282,8 @@ async function telaTutorados(id) {
       ${data.length ? `<ul class="lista">${data.map((a) => `<li><button class="item" data-id="${a.id}"><div class="linha">
         <div><div class="nome">${esc(a.nome)}</div><div class="detalhe">${esc(a.serie || 'sem série')} · ${a.ocorrencias === 1 ? '1 ocorrência' : `${a.ocorrencias} ocorrências`}</div></div>
         ${a.novos ? `<span class="etiqueta vermelha">${a.novos} novo${a.novos > 1 ? 's' : ''}</span>` : ''}</div></button></li>`).join('')}</ul>`
-      : '<p class="suave">Você ainda não tem tutorados. Quem define é a gestão.</p>'}</div>${data.length ? '<div id="agenda"></div><div id="push"></div>' : ''}`;
+      : `<p>Sua conta ainda não tem tutorados. A agenda e as fichas aparecem aqui depois que a gestão fizer duas coisas em <b>Tutoria</b>, no seu nome:</p>
+        <p style="margin-top:8px">1. Escolher os seus alunos.<br>2. Em <b>Conta no app</b>, escolher a sua conta (${esc(estado.perfil.nome || estado.perfil.email)}).</p>`}</div>${data.length ? '<div id="agenda"></div><div id="push"></div>' : ''}`;
     cartaoPush();
     cartaoAgenda({ alunos: data });
     $tela.querySelectorAll('button.item').forEach((b) => { b.onclick = () => { location.hash = '#tutorados/' + b.dataset.id; }; });
