@@ -63,3 +63,23 @@ export function agruparTutorias(professores, alunos, tutorias) {
   });
   return { tutorDe, grupos, semTutor };
 }
+
+// Quantas fichas de atendimento cada aluno tem
+export function contarAtendimentos(registros) {
+  const n = new Map();
+  registros.forEach((r) => n.set(r.estudante_id, (n.get(r.estudante_id) || 0) + 1));
+  return n;
+}
+
+// Datas em AAAA-MM-DD, contadas em UTC para não mudar de dia conforme o fuso
+export function somarDias(data, dias) {
+  const d = new Date(data + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + dias);
+  return d.toISOString().slice(0, 10);
+}
+
+// Segunda-feira da semana anterior (a última semana completa, de segunda a domingo)
+export function semanaAnterior(hoje) {
+  const diaDaSemana = (new Date(hoje + 'T00:00:00Z').getUTCDay() + 6) % 7; // segunda = 0
+  return somarDias(hoje, -diaDaSemana - 7);
+}

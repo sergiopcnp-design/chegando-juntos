@@ -1,7 +1,7 @@
-// Envia a notificação de um aviso ao tutor (Web Push).
+// Envia as notificações da tutoria (Web Push): avisos ao tutor e resumo semanal aos gestores.
 // GET  -> devolve a chave pública, que o app usa para inscrever o aparelho.
-// POST -> { aviso_id }: chamado pelo banco quando um aviso é criado.
-// Publicar com "verify JWT" desligado: o banco chama sem login. Cada aviso só é enviado uma vez,
+// POST -> { aviso_id } ou { resumo_id }: chamado pelo banco quando um deles é criado.
+// Publicar com "verify JWT" desligado: o banco chama sem login. Cada um só é enviado uma vez,
 // e quem chama precisa saber o id dele, que não aparece fora do banco.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import webpush from 'npm:web-push@3.6.7';
@@ -19,9 +19,10 @@ const json = (dados: unknown, status = 200) =>
 const SERVICOS = /(^|\.)(googleapis\.com|push\.apple\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
 
 // A notificação aparece na tela bloqueada: não levar nome do aluno nem detalhe da ocorrência.
-const TEXTOS: Record<string, string> = {
-  registrada: 'Há uma nova ocorrência de um tutorado seu.',
-  encaminhada: 'A gestão encaminhou uma ocorrência de um tutorado seu.',
+const MENSAGENS: Record<string, { corpo: string; destino: string }> = {
+  registrada: { corpo: 'Há uma nova ocorrência de um tutorado seu.', destino: '#avisos' },
+  encaminhada: { corpo: 'A gestão encaminhou uma ocorrência de um tutorado seu.', destino: '#avisos' },
+  resumo: { corpo: 'O resumo dos atendimentos de tutoria da semana passada está pronto.', destino: '#resumo-tutoria' },
 };
 
 async function chaves() {
@@ -47,16 +48,17 @@ Deno.serve(async (req) => {
     if (req.method === 'GET') return json({ chave_publica });
     if (req.method !== 'POST') return json({ erro: 'Método não aceito' }, 405);
 
-    const { aviso_id } = await req.json().catch(() => ({}));
-    if (!/^[0-9a-f-]{36}$/i.test(aviso_id ?? '')) return json({ erro: 'Aviso inválido' }, 400);
-    const { data: aviso, error } = await sb.from('avisos_tutor').update({ push_em: new Date().toISOString() })
-      .eq('id', aviso_id).is('push_em', null).select('perfil_id,momento').maybeSingle();
+    const { aviso_id, resumo_id } = await req.json().catch(() => ({}));
+    const id = aviso_id ?? resumo_id ?? '';
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ erro: 'Aviso inválido' }, 400);
+    const { data: aviso, error } = await sb.from(aviso_id ? 'avisos_tutor' : 'resumos_tutoria')
+      .update({ push_em: new Date().toISOString() }).eq('id', id).is('push_em', null).select('*').maybeSingle();
     if (error) throw error;
     if (!aviso) return json({ enviados: 0 });
 
     const { data: aparelhos, error: e2 } = await sb.from('inscricoes_push').select('*').eq('perfil_id', aviso.perfil_id);
     if (e2) throw e2;
-    const texto = JSON.stringify({ corpo: TEXTOS[aviso.momento] });
+    const texto = JSON.stringify(MENSAGENS[aviso.momento ?? 'resumo']);
     const envios = await Promise.allSettled(aparelhos.map(async (a) => {
       const servico = new URL(a.endpoint);
       if (servico.protocol !== 'https:' || !SERVICOS.test(servico.hostname)) throw new Error('Serviço desconhecido');

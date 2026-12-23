@@ -4,7 +4,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY, EM_TESTE } from './config.js';
 import { lerLinhas, prepararGravacao, normalizarRA } from './importacao.js';
 import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS, gerarRelatorioBimestral, gerarRelatorioIndividual } from './documentos.js';
 import { filtrarAlunos, opcoesFiltros, anoDaSerie, camposFaltando } from './filtros.js';
-import { lerProfessores, agruparTutorias, TIPOS_TUTORIA } from './tutoria.js';
+import { lerProfessores, agruparTutorias, contarAtendimentos, semanaAnterior, somarDias, TIPOS_TUTORIA } from './tutoria.js';
 import { temPush, ehIphone, pushLigado, ligarPush, desligarPush } from './push.js';
 import { TIPOS, TIPOS_SALA, opcoesTipos, ehSala, mensagemWhats, linkWhats, contarPorTipo, agoraLocal, inicioDoDia, fimDoDia, proximaTurma } from './ocorrencias.js';
 
@@ -123,6 +123,8 @@ const rotas = {
   virada: telaVirada,
   tutoria: telaTutoria,
   professores: telaProfessores,
+  'tutoria-aluno': telaTutoriaAluno,
+  'resumo-tutoria': telaResumoTutoria,
   tutorados: telaTutorados,
   avisos: telaAvisos,
   minhas: telaMinhas,
@@ -912,21 +914,25 @@ async function buscarTudo(tabela, colunas = '*', ordem = 'criado_em') {
 
 // ------------------------------------------------------------------ tutoria (gestores)
 async function dadosTutoria() {
-  const [professores, alunos, tutorias] = await Promise.all([
+  const [professores, alunos, tutorias, registros] = await Promise.all([
     buscarTudo('professores', 'id,nome,disciplina,perfil_id', 'nome'),
     buscarTudo('estudantes', 'id,nome,ra,serie,ativo', 'nome'),
     buscarTudo('tutorias', 'estudante_id,professor_id', 'estudante_id'),
+    buscarTudo('registros_tutoria', 'estudante_id'),
   ]);
-  return { professores, alunos, ...agruparTutorias(professores, alunos, tutorias) };
+  const atendimentos = contarAtendimentos(registros);
+  return { professores, alunos, atendimentos, ...agruparTutorias(professores, alunos, tutorias) };
 }
 
 const qtdAlunos = (n) => (n === 1 ? '1 aluno' : `${n} alunos`);
+const qtdAtendimentos = (n) => (n === 1 ? '1 atendimento' : `${n || 0} atendimentos`);
 
 async function telaTutoria(idProfessor) {
   if (!souGestor()) { location.hash = '#inicio'; return; }
   if (idProfessor) return telaTutor(idProfessor);
   telaCabecalho('Tutoria', true);
-  const { professores, grupos, semTutor } = await dadosTutoria();
+  const { professores, grupos, semTutor, atendimentos } = await dadosTutoria();
+  const totalDo = (p) => grupos.get(p.id).reduce((n, a) => n + (atendimentos.get(a.id) || 0), 0);
   $tela.innerHTML = `
     <div class="cartao">
       <div class="numeros">
@@ -935,21 +941,25 @@ async function telaTutoria(idProfessor) {
         <div><strong>${semTutor.length}</strong><span>sem tutor</span></div>
       </div>
       <a class="botao${professores.length ? ' secundario' : ''}" href="#professores">📥 ${professores.length ? 'Adicionar professores' : 'Subir a planilha de professores'}</a>
+      ${professores.length ? '<a class="botao secundario" href="#resumo-tutoria">📊 Atendimentos da semana</a>' : ''}
     </div>
     <div class="cartao">
       <h2>Professores</h2>
-      ${professores.length ? `<p class="suave">Toque em um professor para escolher os alunos da tutoria dele.</p>
+      ${professores.length ? `<p class="suave">Toque em um professor para ver e escolher os tutorados dele.</p>
       <ul class="lista">${professores.map((p) => `<li><button class="item" data-id="${p.id}"><div class="linha">
-        <div><div class="nome">${esc(p.nome)}</div>${p.disciplina ? `<div class="detalhe">${esc(p.disciplina)}</div>` : ''}</div>
+        <div><div class="nome">${esc(p.nome)}</div><div class="detalhe">${p.disciplina ? esc(p.disciplina) + ' · ' : ''}${qtdAtendimentos(totalDo(p))}</div></div>
         <span class="etiqueta ${grupos.get(p.id).length ? 'verde' : ''}">${qtdAlunos(grupos.get(p.id).length)}</span></div></button></li>`).join('')}</ul>`
       : '<p class="suave">Nenhum professor na lista ainda.</p>'}
-    </div>`;
+    </div>
+    <div id="agenda"></div><div id="push"></div>`;
+  cartaoAgenda({ comTutor: true });
+  cartaoPush(PUSH_GESTOR);
   $tela.querySelectorAll('button.item').forEach((b) => { b.onclick = () => { location.hash = '#tutoria/' + b.dataset.id; }; });
 }
 
 async function telaTutor(id) {
   telaCabecalho('Tutoria', true);
-  const { professores, alunos, tutorDe, grupos } = await dadosTutoria();
+  const { professores, alunos, tutorDe, grupos, atendimentos } = await dadosTutoria();
   const prof = professores.find((p) => p.id === id);
   if (!prof) { location.hash = '#tutoria'; return; }
   const nomeProf = Object.fromEntries(professores.map((p) => [p.id, p.nome]));
@@ -963,26 +973,27 @@ async function telaTutor(id) {
     <div class="cartao">
       <h2>${esc(prof.nome)}</h2>
       ${prof.disciplina ? `<p class="suave">${esc(prof.disciplina)}</p>` : ''}
-      <p style="margin-top:8px"><strong>${qtdAlunos(meus.length)}</strong> na tutoria</p>
-      ${meus.length ? `<ul class="lista">${meus.map((a) => `<li class="linha"><div><div class="nome"><a href="#aluno/${a.id}">${esc(a.nome)}</a></div>
-        <div class="detalhe">${esc(a.serie || 'sem série')}</div></div>
+      <p style="margin-top:8px"><strong>${qtdAlunos(meus.length)}</strong> na tutoria · ${qtdAtendimentos(meus.reduce((n, a) => n + (atendimentos.get(a.id) || 0), 0))}</p>
+      ${meus.length ? `<ul class="lista">${meus.map((a) => `<li class="linha"><div><div class="nome"><a href="#tutoria-aluno/${a.id}">${esc(a.nome)}</a></div>
+        <div class="detalhe">${esc(a.serie || 'sem série')} · ${qtdAtendimentos(atendimentos.get(a.id))}</div></div>
         <button class="link" data-tirar="${a.id}" aria-label="Tirar ${esc(a.nome)} da tutoria">Tirar</button></li>`).join('')}</ul>` : ''}
     </div>
-    <div class="cartao">
-      <h2>Conta no app</h2>
+    <div id="agenda"></div>
+    <details class="cartao" ${prof.perfil_id ? '' : 'open'}>
+      <summary><strong>Conta no app</strong></summary>
       <p class="suave">Ligue o professor à conta dele para que ele veja todas as ocorrências dos tutorados e receba os avisos. Confira o nome antes de escolher.</p>
       <label>Conta<select id="conta"><option value="">Sem conta ligada</option>${contas.filter((c) => !usadas.has(c.id)).map((c) =>
         `<option value="${c.id}" ${c.id === prof.perfil_id ? 'selected' : ''}>${esc(c.nome)} (${NOMES_PAPEL[c.papel] || esc(c.papel)})</option>`).join('')}</select></label>
-    </div>
-    <div class="cartao">
-      <h2>Escolher alunos</h2>
+    </details>
+    <details class="cartao" ${meus.length ? '' : 'open'}>
+      <summary><strong>➕ Escolher alunos</strong></summary>
       <label>Buscar por nome ou RA<input id="busca" type="search" autocomplete="off"></label>
       <label>Série / turma<select id="fTurma"><option value="">Todas</option>${turmas.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}</select></label>
       <label class="caixa" style="margin-top:12px"><input type="checkbox" id="soSem" checked> Só alunos sem tutor</label>
       <button class="link" id="todos" type="button"></button>
       <ul class="lista" id="lista"></ul>
       <button class="botao fixo" id="salvar" disabled></button>
-    </div>
+    </details>
     <a class="botao secundario" href="#tutoria" style="margin-bottom:14px">Voltar aos professores</a>
     <button class="link" id="excluir" style="color:var(--vermelho)">Excluir este professor da lista</button>`;
 
@@ -1053,7 +1064,131 @@ async function telaTutor(id) {
     location.hash = '#tutoria';
   };
   listar();
+  cartaoAgenda({ idProfessor: id });
 }
+
+// Gestor: atendimentos de cada tutorado em uma semana (segunda a domingo), inclusive quem não teve nenhum
+async function telaResumoTutoria(segunda) {
+  if (!souGestor()) { location.hash = '#inicio'; return; }
+  telaCabecalho('Atendimentos da semana', true);
+  const atual = semanaAnterior(agoraLocal().slice(0, 10));
+  const de = /^\d{4}-\d{2}-\d{2}$/.test(segunda || '') ? segunda : atual;
+  const ate = somarDias(de, 6);
+  const [{ professores, grupos }, { data: regs, error }] = await Promise.all([
+    dadosTutoria(),
+    sb.from('registros_tutoria').select('estudante_id').gte('data', de).lte('data', ate).limit(1000),
+  ]);
+  if (error) throw error;
+  const feitos = contarAtendimentos(regs);
+  const comAlunos = professores.filter((p) => grupos.get(p.id).length);
+  const tutorados = comAlunos.flatMap((p) => grupos.get(p.id));
+  const atendidos = tutorados.filter((a) => feitos.has(a.id)).length;
+  $tela.innerHTML = `
+    <div class="cartao">
+      <h2>${dataBR(de)} a ${dataBR(ate)}</h2>
+      <div class="numeros">
+        <div><strong>${tutorados.reduce((n, a) => n + (feitos.get(a.id) || 0), 0)}</strong><span>atendimentos</span></div>
+        <div><strong>${atendidos}</strong><span>alunos atendidos</span></div>
+        <div><strong>${tutorados.length - atendidos}</strong><span>sem atendimento</span></div>
+      </div>
+      <div class="linha"><a class="link" href="#resumo-tutoria/${somarDias(de, -7)}">‹ Semana anterior</a>
+        ${de <= atual ? `<a class="link" href="#resumo-tutoria/${somarDias(de, 7)}">Semana seguinte ›</a>` : ''}</div>
+    </div>
+    ${comAlunos.map((p) => `<div class="cartao"><h2>${esc(p.nome)}</h2><ul class="lista">${grupos.get(p.id).map((a) => `<li class="linha">
+      <div><div class="nome"><a href="#tutoria-aluno/${a.id}">${esc(a.nome)}</a></div><div class="detalhe">${esc(a.serie || 'sem série')}</div></div>
+      <span class="etiqueta ${feitos.has(a.id) ? 'verde' : 'vermelha'}">${qtdAtendimentos(feitos.get(a.id))}</span></li>`).join('')}</ul></div>`).join('')
+    || '<div class="cartao"><p class="suave">Nenhum aluno tem tutor ainda.</p></div>'}
+    <a class="botao secundario" href="#tutoria">Voltar à tutoria</a>`;
+}
+
+// Gestor: fichas de atendimento e próximos encontros de um aluno
+async function telaTutoriaAluno(id) {
+  if (!souGestor() || !id) { location.hash = '#inicio'; return; }
+  telaCabecalho('Tutoria do aluno', true);
+  const [{ data: a, error }, { data: regs, error: e2 }, { data: tutoria, error: e3 }] = await Promise.all([
+    sb.from('estudantes').select('id,nome,ra,dig_ra,serie').eq('id', id).single(),
+    sb.rpc('registros_do_aluno', { p_estudante: id }),
+    sb.from('tutorias').select('professor_id,professores(nome)').eq('estudante_id', id).maybeSingle(),
+  ]);
+  if (error || e2 || e3) throw error || e2 || e3;
+  $tela.innerHTML = `
+    <div class="cartao"><h2>${esc(a.nome)}</h2>
+      <p class="suave">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || 'sem série')}</p>
+      <p class="suave">🤝 Tutor: ${esc(tutoria?.professores?.nome || 'ainda não definido')}</p>
+      <a class="botao secundario" href="#aluno/${a.id}">Ver a ficha completa do estudante</a></div>
+    <div id="agenda"></div>
+    <div class="cartao"><h2>${qtdAtendimentos(regs.length)}</h2>${listaRegistros(regs.map((r) => ({ ...r, meu: false })))}</div>
+    <a class="botao secundario" href="#tutoria${tutoria ? '/' + tutoria.professor_id : ''}">Voltar</a>`;
+  cartaoAgenda({ idAluno: id });
+}
+
+// ------------------------------------------------------------------ agenda de tutoria
+// Mostra os próximos encontros em #agenda. Com "alunos", o tutor também agenda, remarca e cancela.
+async function cartaoAgenda({ idAluno, idProfessor, comTutor, alunos } = {}) {
+  const box = $('#agenda');
+  if (!box) return;
+  const { data, error } = await sb.rpc('agenda_tutoria');
+  if (error) return aviso(traduzErro(error), true);
+  const lista = data.filter((g) => (!idAluno || g.estudante_id === idAluno) && (!idProfessor || g.professor_id === idProfessor)
+    && (!alunos || alunos.some((a) => a.id === g.estudante_id)));
+  const hoje = agoraLocal().slice(0, 10);
+  const recarregar = () => cartaoAgenda({ idAluno, idProfessor, comTutor, alunos });
+  const formulario = (g) => {
+    box.innerHTML = `<form class="cartao" id="formAg"><h2>${g ? 'Remarcar tutoria' : 'Agendar tutoria'}</h2>
+      ${g ? `<p>${esc(g.nome)}</p>` : `<label>Aluno<select id="agAluno" required>${alunos.length > 1 ? '<option value="">Escolha</option>' : ''}${alunos.map((a) =>
+        `<option value="${a.id}">${esc(a.nome)}${a.serie ? ' · ' + esc(a.serie) : ''}</option>`).join('')}</select></label>`}
+      <div class="duas"><label>Data<input type="date" id="agData" min="${hoje}" value="${esc(g && g.data >= hoje ? g.data : '')}" required></label>
+        <label>Horário<input type="time" id="agHora" value="${esc(g?.horario.slice(0, 5))}" required></label></div>
+      <label>Observação (opcional)<input id="agObs" value="${esc(g?.observacao)}" autocomplete="off"></label>
+      <button class="botao" type="submit">📅 ${g ? 'Remarcar' : 'Agendar'}</button>
+      <button class="botao secundario" type="button" id="agVoltar">Cancelar</button></form>`;
+    $('#agVoltar').onclick = recarregar;
+    $('#formAg').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const btn = ev.submitter; btn.disabled = true;
+      const dados = { data: $('#agData').value, horario: $('#agHora').value, observacao: $('#agObs').value.trim() || null };
+      const { error: e } = g
+        ? await sb.from('agendamentos_tutoria').update(dados).eq('id', g.id).select('id').single()
+        : await agendar($('#agAluno').value, dados);
+      if (e) { btn.disabled = false; return aviso(traduzErro(e), true); }
+      aviso(g ? 'Tutoria remarcada.' : 'Tutoria agendada.');
+      recarregar();
+    };
+  };
+  box.innerHTML = `<div class="cartao"><h2>Próximos encontros (${lista.length})</h2>
+    ${alunos ? '<button class="botao" id="novoAg" style="margin:0 0 8px">📅 Agendar tutoria</button>' : ''}
+    ${lista.length ? `<ul class="lista">${lista.map((g) => `<li>
+      <div class="linha"><span class="nome">${dataBR(g.data)} às ${esc(g.horario.slice(0, 5))}</span>
+        ${g.data < hoje ? '<span class="etiqueta vermelha">sem ficha</span>' : g.data === hoje ? '<span class="etiqueta verde">hoje</span>' : ''}</div>
+      ${idAluno ? '' : `<div>${esc(g.nome)} <span class="detalhe">· ${esc(g.serie || 'sem série')}</span></div>`}
+      ${comTutor ? `<div class="detalhe">Tutor: ${esc(g.professor)}</div>` : ''}
+      ${g.observacao ? `<div class="detalhe texto-livre">${esc(g.observacao)}</div>` : ''}
+      ${alunos ? `<button class="link acao" data-ag="ficha" data-id="${g.id}">Preencher a ficha</button>
+        <button class="link acao" data-ag="remarcar" data-id="${g.id}">Remarcar</button>
+        <button class="link acao" data-ag="cancelar" data-id="${g.id}">Cancelar</button>` : ''}</li>`).join('')}</ul>`
+    : '<p class="suave">Nenhum encontro agendado.</p>'}</div>`;
+  $('#novoAg')?.addEventListener('click', () => formulario());
+  box.querySelectorAll('[data-ag]').forEach((b) => {
+    const g = lista.find((x) => x.id === b.dataset.id);
+    b.onclick = async () => {
+      if (b.dataset.ag === 'remarcar') return formulario(g);
+      if (b.dataset.ag === 'ficha') {
+        estado.fichaDoEncontro = g;
+        if (idAluno) return cartaoRegistros(idAluno);
+        location.hash = '#tutorados/' + g.estudante_id;
+        return;
+      }
+      if (!confirm(`Cancelar a tutoria de ${g.nome} em ${dataBR(g.data)}?`)) return;
+      const { error: e } = await sb.from('agendamentos_tutoria').delete().eq('id', g.id);
+      if (e) return aviso(traduzErro(e), true);
+      aviso('Agendamento cancelado.');
+      recarregar();
+    };
+  });
+}
+
+const agendar = (estudante_id, dados) => sb.from('agendamentos_tutoria')
+  .insert({ ...dados, estudante_id, escola_id: estado.perfil.escola_id, autor_id: estado.usuario.id });
 
 // ------------------------------------------------------------------ registros de tutoria
 function listaRegistros(regs) {
@@ -1062,7 +1197,7 @@ function listaRegistros(regs) {
   return `<ul class="lista">${regs.map((r) => `<li>
     <div class="linha"><span class="nome">${esc(r.tipos.join(', '))}</span><span class="detalhe">${dataBR(r.data)} às ${esc(r.horario.slice(0, 5))}</span></div>
     ${r.com_responsavel ? '<span class="etiqueta">Com o responsável</span>' : ''}
-    ${parte('Assunto tratado', r.assunto)}${parte('Orientações/Encaminhamentos', r.orientacoes)}${parte('Retorno', dataBR(r.retorno_em))}
+    ${parte('Assunto tratado', r.assunto)}${parte('Orientações/Encaminhamentos', r.orientacoes)}
     <div class="detalhe" style="margin-top:4px">Registrado por ${esc(r.autor)}</div>
     ${r.meu ? `<button class="link" data-reg-editar="${r.id}" style="font-size:.85rem;padding:4px 12px 4px 0">Editar</button>
       <button class="link" data-reg-apagar="${r.id}" style="font-size:.85rem;padding:4px 0">Apagar</button>` : ''}</li>`).join('')}</ul>`;
@@ -1074,17 +1209,19 @@ async function cartaoRegistros(idAluno) {
   if (error) throw error;
   const box = $('#registros');
   if (!box) return;
-  const formulario = (r) => {
+  const formulario = (r, encontro) => {
     box.innerHTML = `<form class="cartao" id="formReg"><h2>${r ? 'Editar registro' : 'Novo registro de tutoria'}</h2>
       <p class="suave">Só você e a gestão veem este registro.</p>
       <label class="caixa" style="margin-top:12px"><input type="checkbox" id="rResp" ${r?.com_responsavel ? 'checked' : ''}> Atendimento com o responsável</label>
-      <div class="duas"><label>Data<input type="date" id="rData" value="${esc(r?.data || agoraLocal().slice(0, 10))}" required></label>
-        <label>Horário<input type="time" id="rHora" value="${esc((r?.horario || agoraLocal().slice(11)).slice(0, 5))}" required></label></div>
+      <div class="duas"><label>Data<input type="date" id="rData" value="${esc(r?.data || encontro?.data || agoraLocal().slice(0, 10))}" required></label>
+        <label>Horário<input type="time" id="rHora" value="${esc((r?.horario || encontro?.horario || agoraLocal().slice(11)).slice(0, 5))}" required></label></div>
       <p class="suave" style="margin-top:12px">Tutoria (pode marcar mais de uma)</p>
       <div class="chips">${TIPOS_TUTORIA.map((t) => `<label class="chip"><input type="checkbox" name="rTipo" value="${t}" ${r?.tipos.includes(t) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
       <label>Assunto tratado<textarea id="rAssunto" rows="4" required>${esc(r?.assunto)}</textarea></label>
       <label>Orientações/Encaminhamentos do tutor<textarea id="rOrient" rows="3">${esc(r?.orientacoes)}</textarea></label>
-      <label>Data de retorno (opcional)<input type="date" id="rRetorno" value="${esc(r?.retorno_em)}"></label>
+      ${r ? '' : `<p class="suave" style="margin-top:12px">Agendar o retorno (opcional)</p>
+      <div class="duas"><label>Data<input type="date" id="rRetData" min="${agoraLocal().slice(0, 10)}"></label>
+        <label>Horário<input type="time" id="rRetHora"></label></div>`}
       <button class="botao" type="submit">💾 Salvar registro</button>
       <button class="botao secundario" type="button" id="rCancelar">Cancelar</button></form>`;
     $('#rCancelar').onclick = () => cartaoRegistros(idAluno);
@@ -1096,19 +1233,26 @@ async function cartaoRegistros(idAluno) {
       if (!assunto) return aviso('Escreva o assunto tratado.', true);
       const btn = ev.submitter; btn.disabled = true;
       const dados = { data: $('#rData').value, horario: $('#rHora').value, com_responsavel: $('#rResp').checked, tipos, assunto,
-        orientacoes: $('#rOrient').value.trim() || null, retorno_em: $('#rRetorno').value || null };
+        orientacoes: $('#rOrient').value.trim() || null };
+      const retorno = { data: $('#rRetData')?.value, horario: $('#rRetHora')?.value };
+      if (!retorno.data !== !retorno.horario) { btn.disabled = false; return aviso('Para agendar o retorno, preencha a data e o horário.', true); }
       const { error: e } = r
         ? await sb.from('registros_tutoria').update(dados).eq('id', r.id).select('id').single()
-        : await sb.from('registros_tutoria').insert({ ...dados, estudante_id: idAluno, escola_id: estado.perfil.escola_id, autor_id: estado.usuario.id });
+        : await sb.from('registros_tutoria').insert({ ...dados, agendamento_id: encontro?.id || null, estudante_id: idAluno, escola_id: estado.perfil.escola_id, autor_id: estado.usuario.id });
       if (e) { btn.disabled = false; return aviso(traduzErro(e), true); }
-      aviso('Registro de tutoria salvo.');
+      const { error: e2 } = retorno.data ? await agendar(idAluno, retorno) : {};
+      aviso(e2 ? 'Ficha salva, mas o retorno não foi agendado. Agende de novo em "Próximos encontros".' : 'Registro de tutoria salvo.', !!e2);
       cartaoRegistros(idAluno);
+      cartaoAgenda({ idAluno, alunos: estado.tutorados });
     };
     box.scrollIntoView({ block: 'start' });
   };
   box.innerHTML = `<div class="cartao"><h2>Registros de tutoria (${regs.length})</h2>
     <button class="botao" id="novoReg" style="margin:0 0 8px">✍️ Novo registro</button>${listaRegistros(regs)}</div>`;
   $('#novoReg').onclick = () => formulario();
+  const encontro = estado.fichaDoEncontro;
+  estado.fichaDoEncontro = null;
+  if (encontro?.estudante_id === idAluno) formulario(null, encontro);
   box.querySelectorAll('[data-reg-editar]').forEach((b) => { b.onclick = () => formulario(regs.find((r) => r.id === b.dataset.regEditar)); });
   box.querySelectorAll('[data-reg-apagar]').forEach((b) => {
     b.onclick = async () => {
@@ -1131,8 +1275,9 @@ async function telaTutorados(id) {
       ${data.length ? `<ul class="lista">${data.map((a) => `<li><button class="item" data-id="${a.id}"><div class="linha">
         <div><div class="nome">${esc(a.nome)}</div><div class="detalhe">${esc(a.serie || 'sem série')} · ${a.ocorrencias === 1 ? '1 ocorrência' : `${a.ocorrencias} ocorrências`}</div></div>
         ${a.novos ? `<span class="etiqueta vermelha">${a.novos} novo${a.novos > 1 ? 's' : ''}</span>` : ''}</div></button></li>`).join('')}</ul>`
-      : '<p class="suave">Você ainda não tem tutorados. Quem define é a gestão.</p>'}</div>${data.length ? '<div id="push"></div>' : ''}`;
+      : '<p class="suave">Você ainda não tem tutorados. Quem define é a gestão.</p>'}</div>${data.length ? '<div id="agenda"></div><div id="push"></div>' : ''}`;
     cartaoPush();
+    cartaoAgenda({ alunos: data });
     $tela.querySelectorAll('button.item').forEach((b) => { b.onclick = () => { location.hash = '#tutorados/' + b.dataset.id; }; });
     return;
   }
@@ -1143,6 +1288,7 @@ async function telaTutorados(id) {
   $tela.innerHTML = `
     <div class="cartao"><h2>${esc(a.nome)}</h2>
       <p class="suave">RA ${esc(a.ra)}${a.dig_ra ? '-' + esc(a.dig_ra) : ''} · ${esc(a.serie || 'sem série')}</p></div>
+    <div id="agenda"></div>
     <div id="registros"></div>
     <div class="cartao"><h2>Resumo</h2>${graficoBarras(contarPorTipo(ocs))}</div>
     <div class="cartao"><h2>Ocorrências (${ocs.length})</h2>
@@ -1154,11 +1300,16 @@ async function telaTutorados(id) {
           : '<div class="detalhe" style="margin-top:4px">⏳ Aguardando a gestão</div>') : ''}</li>`).join('')}</ul>`
       : '<p class="suave">Nenhuma ocorrência registrada.</p>'}</div>
     <a class="botao secundario" href="#tutorados">Voltar aos tutorados</a>`;
+  estado.tutorados = [a];
+  await cartaoAgenda({ idAluno: id, alunos: estado.tutorados });
   await cartaoRegistros(id);
   if (a.novos) { await sb.rpc('marcar_avisos_lidos', { p_estudante: id }); atualizarSino(); }
 }
 
-async function cartaoPush() {
+const PUSH_TUTOR = 'Receba um aviso neste aparelho quando houver ocorrência de um tutorado seu, mesmo com o app fechado. O nome do aluno não aparece na notificação.';
+const PUSH_GESTOR = 'Receba neste aparelho, toda segunda às 7h, o aviso com o resumo dos atendimentos da semana anterior.';
+
+async function cartaoPush(convite = PUSH_TUTOR) {
   const box = $('#push');
   if (!box) return;
   if (!temPush()) {
@@ -1169,8 +1320,7 @@ async function cartaoPush() {
   }
   const ligado = await pushLigado();
   box.innerHTML = `<div class="cartao"><h2>Notificações no celular</h2>
-    <p class="suave">${ligado ? 'Este aparelho recebe os avisos dos seus tutorados, mesmo com o app fechado.'
-      : 'Receba um aviso neste aparelho quando houver ocorrência de um tutorado seu, mesmo com o app fechado. O nome do aluno não aparece na notificação.'}</p>
+    <p class="suave">${ligado ? 'As notificações estão ligadas neste aparelho, mesmo com o app fechado.' : convite}</p>
     <button class="botao ${ligado ? 'secundario' : ''}" id="btPush">${ligado ? 'Desligar neste aparelho' : 'Ligar neste aparelho'}</button></div>`;
   $('#btPush').onclick = async () => {
     $('#btPush').disabled = true;
@@ -1178,7 +1328,7 @@ async function cartaoPush() {
       if (ligado) await desligarPush(sb); else await ligarPush(sb);
       aviso(ligado ? 'Notificações desligadas neste aparelho.' : 'Notificações ligadas neste aparelho.');
     } catch (e) { aviso(traduzErro(e), true); }
-    cartaoPush();
+    cartaoPush(convite);
   };
 }
 
@@ -1366,11 +1516,11 @@ async function telaBackup() {
     </div>`;
 
   const coletar = async () => {
-    const [estudantes, ocorrencias, oficios, perfis, convites, professores, tutorias, registros_tutoria] = await Promise.all([
+    const [estudantes, ocorrencias, oficios, perfis, convites, professores, tutorias, registros_tutoria, agendamentos_tutoria] = await Promise.all([
       buscarTudo('estudantes'), buscarTudo('ocorrencias'), buscarTudo('oficios', '*', 'emitido_em'),
-      buscarTudo('perfis'), buscarTudo('convites'), buscarTudo('professores'), buscarTudo('tutorias', '*', 'estudante_id'), buscarTudo('registros_tutoria'),
+      buscarTudo('perfis'), buscarTudo('convites'), buscarTudo('professores'), buscarTudo('tutorias', '*', 'estudante_id'), buscarTudo('registros_tutoria'), buscarTudo('agendamentos_tutoria'),
     ]);
-    return { gerado_em: new Date().toISOString(), versao: 1, escola: estado.escola, estudantes, ocorrencias, oficios, perfis, convites, professores, tutorias, registros_tutoria };
+    return { gerado_em: new Date().toISOString(), versao: 1, escola: estado.escola, estudantes, ocorrencias, oficios, perfis, convites, professores, tutorias, registros_tutoria, agendamentos_tutoria };
   };
   const hoje = () => agoraLocal().slice(0, 10);
   const executar = (botao, fn) => async () => {
@@ -1411,7 +1561,7 @@ async function telaBackup() {
     aba('Tutoria', d.tutorias.map((t) => ({ Tutor: tutor[t.professor_id], Aluno: porId[t.estudante_id]?.nome, RA: porId[t.estudante_id]?.ra, Serie: porId[t.estudante_id]?.serie })));
     aba('Registros de tutoria', d.registros_tutoria.map((r) => ({ Data: dataBR(r.data), Aluno: porId[r.estudante_id]?.nome, RA: porId[r.estudante_id]?.ra,
       Horário: r.horario.slice(0, 5), 'Com responsável': r.com_responsavel ? 'Sim' : 'Não', Tutoria: r.tipos.join(', '), 'Assunto tratado': r.assunto,
-      'Orientações/Encaminhamentos': r.orientacoes, Retorno: dataBR(r.retorno_em), 'Registrado por': usuario[r.autor_id] || '' })));
+      'Orientações/Encaminhamentos': r.orientacoes, 'Registrado por': usuario[r.autor_id] || '' })));
     aba('Professores', d.professores.map((p) => ({ Professor: p.nome, Disciplina: p.disciplina })));
     const e = d.escola;
     aba('Escola', [{ Nome: e.nome, Cabecalho: e.cabecalho, Bairro: e.bairro, CEP: e.cep, Telefone: e.telefone, Email: e.email, Diretor: e.diretor, 'Conselho padrão': e.conselho_padrao }]);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { lerProfessores, agruparTutorias } from '../teste/js/tutoria.js';
+import { lerProfessores, agruparTutorias, contarAtendimentos, semanaAnterior, somarDias } from '../teste/js/tutoria.js';
 
 const nomes = (r) => r.professores.map((p) => p.nome);
 
@@ -24,4 +24,9 @@ const g = agruparTutorias([{ id: 'p1' }, { id: 'p2' }],
 assert.deepEqual(g.grupos.get('p1').map((a) => a.id), ['a']);
 assert.deepEqual(g.grupos.get('p2'), []);
 assert.deepEqual(g.semTutor.map((a) => a.id), ['b', 'd']);
+const at = contarAtendimentos([{ estudante_id: 'a' }, { estudante_id: 'b' }, { estudante_id: 'a' }]);
+assert.deepEqual([at.get('a'), at.get('b'), at.get('c')], [2, 1, undefined]);
+assert.equal(semanaAnterior('2026-12-28'), '2026-12-21'); // segunda
+assert.equal(semanaAnterior('2026-12-27'), '2026-12-14'); // domingo ainda é da semana em curso
+assert.equal(somarDias('2026-12-28', 6), '2027-01-03');
 console.log('OK');
