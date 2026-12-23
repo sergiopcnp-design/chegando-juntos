@@ -1,6 +1,6 @@
 -- =====================================================================
 -- TUTORIA: professores, tutor de cada estudante, acesso e avisos do tutor,
--- registros de atendimento e notificação no celular.
+-- agenda, registros de atendimento e notificação no celular.
 -- Rode no SQL Editor do Supabase (pode rodar de novo sem problema), depois das outras migrações.
 -- ANTES: na última seção, troque o endereço da função pelo do seu projeto.
 -- =====================================================================
@@ -185,9 +185,37 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 -- ---------------------------------------------------------------------
--- 3. Registro dos atendimentos (ficha da escola)
+-- 3. Agenda e registro dos atendimentos (ficha da escola)
 --    Só o tutor atual do aluno e os gestores leem; só o tutor escreve.
 -- ---------------------------------------------------------------------
+create table if not exists public.agendamentos_tutoria (
+  id            uuid primary key default gen_random_uuid(),
+  escola_id     uuid not null references public.escolas(id) on delete cascade,
+  estudante_id  uuid not null references public.estudantes(id) on delete cascade,
+  autor_id      uuid references public.perfis(id) on delete set null,
+  data          date not null,
+  horario       time not null,
+  observacao    text,
+  criado_em     timestamptz not null default now()
+);
+create index if not exists agendamentos_tutoria_estudante_idx on public.agendamentos_tutoria (estudante_id, data);
+alter table public.agendamentos_tutoria enable row level security;
+drop policy if exists agendamentos_tutoria_ler on public.agendamentos_tutoria;
+create policy agendamentos_tutoria_ler on public.agendamentos_tutoria for select to authenticated
+  using (escola_id = public.minha_escola() and (public.sou_gestor() or public.sou_tutor_de(estudante_id)));
+drop policy if exists agendamentos_tutoria_inserir on public.agendamentos_tutoria;
+create policy agendamentos_tutoria_inserir on public.agendamentos_tutoria for insert to authenticated
+  with check (escola_id = public.minha_escola() and autor_id = auth.uid() and public.sou_tutor_de(estudante_id));
+drop policy if exists agendamentos_tutoria_editar on public.agendamentos_tutoria;
+create policy agendamentos_tutoria_editar on public.agendamentos_tutoria for update to authenticated
+  using (escola_id = public.minha_escola() and public.sou_tutor_de(estudante_id))
+  with check (escola_id = public.minha_escola() and public.sou_tutor_de(estudante_id));
+drop policy if exists agendamentos_tutoria_apagar on public.agendamentos_tutoria;
+create policy agendamentos_tutoria_apagar on public.agendamentos_tutoria for delete to authenticated
+  using (escola_id = public.minha_escola() and public.sou_tutor_de(estudante_id));
+revoke all on public.agendamentos_tutoria from anon;
+grant select, insert, update, delete on public.agendamentos_tutoria to authenticated;
+
 create table if not exists public.registros_tutoria (
   id               uuid primary key default gen_random_uuid(),
   escola_id        uuid not null references public.escolas(id) on delete cascade,
@@ -199,9 +227,10 @@ create table if not exists public.registros_tutoria (
   tipos            text[] not null check (cardinality(tipos) > 0 and tipos <@ array['Acadêmico', 'Pessoal', 'Profissional']),
   assunto          text not null check (length(trim(assunto)) > 0),
   orientacoes      text,
-  retorno_em       date,
   criado_em        timestamptz not null default now(),
-  atualizado_em    timestamptz not null default now()
+  atualizado_em    timestamptz not null default now(),
+  -- Encontro da agenda que esta ficha registra. Com a ficha salva, ele sai dos próximos encontros.
+  agendamento_id   uuid unique references public.agendamentos_tutoria(id) on delete set null
 );
 create index if not exists registros_tutoria_estudante_idx on public.registros_tutoria (estudante_id, data desc);
 alter table public.registros_tutoria enable row level security;
@@ -214,11 +243,15 @@ create policy registros_tutoria_ler on public.registros_tutoria for select to au
   using (escola_id = public.minha_escola() and (public.sou_gestor() or public.sou_tutor_de(estudante_id)));
 drop policy if exists registros_tutoria_inserir on public.registros_tutoria;
 create policy registros_tutoria_inserir on public.registros_tutoria for insert to authenticated
-  with check (escola_id = public.minha_escola() and autor_id = auth.uid() and public.sou_tutor_de(estudante_id));
+  with check (escola_id = public.minha_escola() and autor_id = auth.uid() and public.sou_tutor_de(estudante_id)
+    and (agendamento_id is null or exists (select 1 from public.agendamentos_tutoria g
+      where g.id = agendamento_id and g.estudante_id = registros_tutoria.estudante_id)));
 drop policy if exists registros_tutoria_editar on public.registros_tutoria;
 create policy registros_tutoria_editar on public.registros_tutoria for update to authenticated
   using (escola_id = public.minha_escola() and autor_id = auth.uid() and public.sou_tutor_de(estudante_id))
-  with check (escola_id = public.minha_escola() and autor_id = auth.uid() and public.sou_tutor_de(estudante_id));
+  with check (escola_id = public.minha_escola() and autor_id = auth.uid() and public.sou_tutor_de(estudante_id)
+    and (agendamento_id is null or exists (select 1 from public.agendamentos_tutoria g
+      where g.id = agendamento_id and g.estudante_id = registros_tutoria.estudante_id)));
 drop policy if exists registros_tutoria_apagar on public.registros_tutoria;
 create policy registros_tutoria_apagar on public.registros_tutoria for delete to authenticated
   using (escola_id = public.minha_escola() and autor_id = auth.uid() and public.sou_tutor_de(estudante_id));
@@ -228,14 +261,30 @@ grant select, insert, update, delete on public.registros_tutoria to authenticate
 -- Leitura com o nome de quem registrou (o professor não lê a tabela de perfis)
 create or replace function public.registros_do_aluno(p_estudante uuid)
 returns table (id uuid, data date, horario time, com_responsavel boolean, tipos text[], assunto text,
-               orientacoes text, retorno_em date, autor text, meu boolean)
+               orientacoes text, autor text, meu boolean)
 language sql stable security definer set search_path = public as $$
-  select r.id, r.data, r.horario, r.com_responsavel, r.tipos, r.assunto, r.orientacoes, r.retorno_em,
+  select r.id, r.data, r.horario, r.com_responsavel, r.tipos, r.assunto, r.orientacoes,
          coalesce(p.nome, 'Sem nome'), r.autor_id is not distinct from auth.uid()
   from public.registros_tutoria r left join public.perfis p on p.id = r.autor_id
   where r.estudante_id = p_estudante and r.escola_id = public.minha_escola()
     and (public.sou_gestor() or public.sou_tutor_de(p_estudante))
   order by r.data desc, r.horario desc
+$$;
+
+-- Encontros marcados que ainda não têm ficha: os meus (tutor) ou os da escola (gestor)
+create or replace function public.agenda_tutoria()
+returns table (id uuid, data date, horario time, observacao text, estudante_id uuid, nome text, serie text,
+               professor_id uuid, professor text)
+language sql stable security definer set search_path = public as $$
+  select g.id, g.data, g.horario, g.observacao, e.id, e.nome, e.serie, p.id, p.nome
+  from public.agendamentos_tutoria g
+  join public.estudantes e on e.id = g.estudante_id
+  join public.tutorias t on t.estudante_id = e.id
+  join public.professores p on p.id = t.professor_id
+  where g.escola_id = public.minha_escola() and e.ativo
+    and (public.sou_gestor() or public.sou_tutor_de(e.id))
+    and not exists (select 1 from public.registros_tutoria r where r.agendamento_id = g.id)
+  order by g.data, g.horario
 $$;
 
 -- ---------------------------------------------------------------------
@@ -289,7 +338,8 @@ declare v_url text;
 begin
   select url_funcao into v_url from public.config_push where id = 1;
   if v_url is not null and exists (select 1 from public.inscricoes_push where perfil_id = new.perfil_id) then
-    perform net.http_post(url := v_url, body := jsonb_build_object('aviso_id', new.id));
+    perform net.http_post(url := v_url, body := jsonb_build_object(
+      case tg_table_name when 'resumos_tutoria' then 'resumo_id' else 'aviso_id' end, new.id));
   end if;
   return new;
 exception when others then
@@ -300,16 +350,47 @@ drop trigger if exists avisos_tutor_push on public.avisos_tutor;
 create trigger avisos_tutor_push after insert on public.avisos_tutor
   for each row execute function public.enviar_push_do_aviso();
 
+-- Resumo semanal para os gestores: toda segunda às 7h de São Paulo (10h UTC), sobre a semana anterior.
+-- Aqui só sai a notificação; os números o app calcula na hora, na tela "Atendimentos da semana".
+create extension if not exists pg_cron;
+create table if not exists public.resumos_tutoria (
+  id         uuid primary key default gen_random_uuid(),
+  perfil_id  uuid not null references public.perfis(id) on delete cascade,
+  semana     date not null,
+  criado_em  timestamptz not null default now(),
+  push_em    timestamptz,
+  unique (perfil_id, semana)
+);
+alter table public.resumos_tutoria enable row level security;
+revoke all on public.resumos_tutoria from anon, authenticated;
+grant select, update on public.resumos_tutoria to service_role;
+drop trigger if exists resumos_tutoria_push on public.resumos_tutoria;
+create trigger resumos_tutoria_push after insert on public.resumos_tutoria
+  for each row execute function public.enviar_push_do_aviso();
+
+create or replace function public.gerar_resumos_tutoria()
+returns void language sql security definer set search_path = public as $$
+  insert into public.resumos_tutoria (perfil_id, semana)
+  select p.id, date_trunc('week', now() at time zone 'America/Sao_Paulo')::date - 7
+  from public.perfis p
+  where p.ativo and p.papel in ('gestor', 'admin')
+    and exists (select 1 from public.inscricoes_push i where i.perfil_id = p.id)
+    and exists (select 1 from public.tutorias t where t.escola_id = p.escola_id)
+  on conflict do nothing
+$$;
+select cron.schedule('resumo-semanal-tutoria', '0 10 * * 1', 'select public.gerar_resumos_tutoria()');
+
 -- ---------------------------------------------------------------------
 -- 5. Permissões e endereço da função
 -- ---------------------------------------------------------------------
 revoke all on function public.conta_da_minha_escola(uuid), public.sou_tutor_de(uuid), public.avisar_tutor(),
   public.meus_tutorados(), public.ocorrencias_do_tutorado(uuid), public.meus_avisos(), public.marcar_avisos_lidos(uuid),
-  public.registros_do_aluno(uuid), public.salvar_inscricao_push(text, text, text), public.remover_inscricao_push(text),
+  public.registros_do_aluno(uuid), public.agenda_tutoria(), public.salvar_inscricao_push(text, text, text), public.remover_inscricao_push(text),
   public.enviar_push_do_aviso() from public, anon;
+revoke all on function public.gerar_resumos_tutoria() from public, anon, authenticated;
 grant execute on function public.conta_da_minha_escola(uuid), public.sou_tutor_de(uuid), public.meus_tutorados(),
   public.ocorrencias_do_tutorado(uuid), public.meus_avisos(), public.marcar_avisos_lidos(uuid),
-  public.registros_do_aluno(uuid), public.salvar_inscricao_push(text, text, text), public.remover_inscricao_push(text) to authenticated;
+  public.registros_do_aluno(uuid), public.agenda_tutoria(), public.salvar_inscricao_push(text, text, text), public.remover_inscricao_push(text) to authenticated;
 
 -- TROQUE "SEU-PROJETO" pelo código do projeto (o mesmo que está em js/config.js)
 insert into public.config_push (id, url_funcao)
