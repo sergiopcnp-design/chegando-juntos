@@ -2,7 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import * as XLSX from 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, EM_TESTE } from './config.js';
 import { lerLinhas, prepararGravacao, normalizarRA } from './importacao.js';
-import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS, gerarRelatorioBimestral, gerarRelatorioIndividual } from './documentos.js';
+import { gerarPDF, gerarWord, baixar, nomeArquivo, PROVIDENCIAS, gerarRelatorioBimestral, gerarRelatorioIndividual, gerarListaTutorados } from './documentos.js';
 import { filtrarAlunos, opcoesFiltros, anoDaSerie, camposFaltando } from './filtros.js';
 import { lerProfessores, agruparTutorias, contarAtendimentos, semanaAnterior, segundaDaSemana, somarDias, TIPOS_TUTORIA } from './tutoria.js';
 import { separarContatos, csvGoogle } from './contatos.js';
@@ -128,6 +128,7 @@ const rotas = {
   professores: telaProfessores,
   'tutoria-aluno': telaTutoriaAluno,
   'resumo-tutoria': telaResumoTutoria,
+  'lista-tutorados': telaListaTutorados,
   tutorados: telaTutorados,
   avisos: telaAvisos,
   minhas: telaMinhas,
@@ -954,7 +955,7 @@ async function buscarTudo(tabela, colunas = '*', ordem = 'criado_em') {
 async function dadosTutoria() {
   const [professores, alunos, tutorias, registros] = await Promise.all([
     buscarTudo('professores', 'id,nome,disciplina,perfil_id', 'nome'),
-    buscarTudo('estudantes', 'id,nome,ra,serie,ativo', 'nome'),
+    buscarTudo('estudantes', 'id,nome,ra,dig_ra,serie,ativo', 'nome'),
     buscarTudo('tutorias', 'estudante_id,professor_id', 'estudante_id'),
     buscarTudo('registros_tutoria', 'estudante_id,autor_id,data,horario,tipos'),
   ]);
@@ -962,6 +963,7 @@ async function dadosTutoria() {
   return { professores, alunos, atendimentos, registros, ...agruparTutorias(professores, alunos, tutorias) };
 }
 
+const raCompleto = (a) => `${a.ra || ''}${a.dig_ra ? '-' + a.dig_ra : ''}`;
 const qtdAlunos = (n) => (n === 1 ? '1 aluno' : `${n} alunos`);
 const qtdAtendimentos = (n) => (n === 1 ? '1 atendimento' : `${n || 0} atendimentos`);
 
@@ -989,7 +991,8 @@ async function telaTutoria(idProfessor) {
         <div><strong>${agenda.length}</strong><span>encontros agendados</span></div>
       </div>
       <a class="botao${professores.length ? ' secundario' : ''}" href="#professores">📥 ${professores.length ? 'Adicionar professores' : 'Subir a planilha de professores'}</a>
-      ${professores.length ? '<a class="botao secundario" href="#resumo-tutoria/${segunda}">📊 Atendimentos por aluno na semana</a>' : ''}
+      ${professores.length ? `<a class="botao secundario" href="#resumo-tutoria/${segunda}">📊 Atendimentos por aluno na semana</a>
+      <a class="botao secundario" href="#lista-tutorados">🖨️ Listas para imprimir: tutorados e sem tutor</a>` : ''}
     </div>
     <div class="cartao"><h2>Últimos atendimentos</h2>
       ${ultimos.length ? `<ul class="lista">${ultimos.map((x) => `<li><a class="bloco" href="#tutoria-aluno/${x.estudante_id}">
@@ -1034,7 +1037,8 @@ async function telaTutor(id) {
       <p style="margin-top:8px"><strong>${qtdAlunos(meus.length)}</strong> na tutoria · ${qtdAtendimentos(meus.reduce((n, a) => n + (atendimentos.get(a.id) || 0), 0))}</p>
       ${meus.length ? `<ul class="lista">${meus.map((a) => `<li class="linha"><div><div class="nome"><a href="#tutoria-aluno/${a.id}">${esc(a.nome)}</a></div>
         <div class="detalhe">${esc(a.serie || 'sem série')} · ${qtdAtendimentos(atendimentos.get(a.id))}</div></div>
-        <button class="link" data-tirar="${a.id}" aria-label="Tirar ${esc(a.nome)} da tutoria">Tirar</button></li>`).join('')}</ul>` : ''}
+        <button class="link" data-tirar="${a.id}" aria-label="Tirar ${esc(a.nome)} da tutoria">Tirar</button></li>`).join('')}</ul>
+      <a class="botao secundario" href="#lista-tutorados/${id}">🖨️ Ver e imprimir a lista</a>` : ''}
     </div>
     <div id="agenda"></div>
     <details class="cartao ${meus.length && !prof.perfil_id ? 'alerta' : ''}" ${prof.perfil_id ? '' : 'open'}>
@@ -1125,6 +1129,59 @@ async function telaTutor(id) {
   };
   listar();
   cartaoAgenda({ idProfessor: id });
+}
+
+// Gestor: tutorados de cada professor e alunos sem tutor, para ver na tela e imprimir tudo ou uma lista só
+async function telaListaTutorados(idLista) {
+  if (!souGestor()) { location.hash = '#inicio'; return; }
+  telaCabecalho('Lista de tutorados', true);
+  $tela.innerHTML = '<p class="carregando">Carregando…</p>';
+  const { professores, grupos, semTutor } = await dadosTutoria();
+  const listas = professores.map((p) => ({ ...p, alunos: grupos.get(p.id) })).filter((p) => p.alunos.length);
+  if (semTutor.length) {
+    listas.push({ id: 'sem-tutor', nome: 'Alunos sem tutor', semTutor: true,
+      alunos: semTutor.sort((a, b) => (a.serie || '~').localeCompare(b.serie || '~', 'pt-BR', { numeric: true }) || a.nome.localeCompare(b.nome, 'pt-BR')) });
+  }
+  if (!listas.length) { $tela.innerHTML = '<div class="cartao"><p>Nenhum estudante cadastrado ainda.</p></div>'; return; }
+  $tela.innerHTML = `
+    <div class="cartao">
+      <label>Mostrar<select id="qual"><option value="">Todos</option>${listas.map((p) =>
+        `<option value="${p.id}">${esc(p.nome)} (${p.alunos.length})</option>`).join('')}</select></label>
+      <label class="caixa" id="cxFolha" style="margin-top:12px"><input type="checkbox" id="folha"> Uma folha para cada professor</label>
+      <button class="botao" id="imprimir"></button>
+    </div>
+    <div id="previa"></div>`;
+  const imprimir = async (btn, quais) => {
+    const txt = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Gerando…';
+    try {
+      const blob = await gerarListaTutorados({
+        escola: estado.escola, umaPorFolha: $('#folha').checked,
+        listas: quais.map((p) => ({ ...p, alunos: p.alunos.map((a) => ({ ...a, ra: raCompleto(a) })) })),
+      });
+      const quem = quais.length > 1 ? 'Tutorados_todos' : (quais[0].semTutor ? '' : 'Tutorados_')
+        + quais[0].nome.normalize('NFD').replace(/[^\w ]/g, '').trim().replace(/ +/g, '_');
+      baixar(blob, `${quem}_${agoraLocal().slice(0, 10)}.pdf`);
+    } catch (e) {
+      aviso(traduzErro(e), true);
+    } finally { btn.disabled = false; btn.textContent = txt; }
+  };
+  const mostrar = () => {
+    const todos = !$('#qual').value;
+    const quais = listas.filter((p) => todos || p.id === $('#qual').value);
+    $('#cxFolha').hidden = !todos;
+    $('#imprimir').textContent = todos ? '🖨️ Imprimir todos' : '🖨️ Imprimir esta lista';
+    $('#imprimir').onclick = () => imprimir($('#imprimir'), quais);
+    $('#previa').innerHTML = quais.map((p, n) => `<div class="cartao"><h2>${esc(p.nome)}</h2>
+      <p class="suave">${p.disciplina ? esc(p.disciplina) + ' · ' : ''}${qtdAlunos(p.alunos.length)}</p>
+      ${todos ? `<button class="link acao" data-imprimir="${n}">🖨️ Imprimir só esta lista</button>` : ''}
+      <ul class="lista">${p.alunos.map((a, i) => `<li><div class="nome">${i + 1}. ${esc(a.nome)}</div>
+        <div class="detalhe">${esc(a.serie || 'sem série')} · RA ${esc(raCompleto(a))}</div></li>`).join('')}</ul></div>`).join('');
+    $tela.querySelectorAll('[data-imprimir]').forEach((b) => { b.onclick = () => imprimir(b, [quais[b.dataset.imprimir]]); });
+  };
+  $('#qual').value = listas.some((p) => p.id === idLista) ? idLista : '';
+  $('#qual').onchange = mostrar;
+  mostrar();
 }
 
 // Gestor: atendimentos de cada tutorado em uma semana (segunda a domingo), inclusive quem não teve nenhum
