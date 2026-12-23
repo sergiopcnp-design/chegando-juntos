@@ -126,3 +126,15 @@ label.caixa input { width: 22px; height: 22px; margin: 0; }
 .chip { display: inline-flex; align-items: center; gap: 6px; margin: 0; padding: 8px 12px; border: 1px solid var(--borda); border-radius: 20px; background: #f8fafc; color: var(--texto); font-size: .9rem; cursor: pointer; }
 .chip input { width: auto; margin: 0; }
 .chip:has(input:checked) { background: #e7f1fb; border-color: var(--primaria); }
+.botao.fixo { position: sticky; bottom: calc(12px + env(safe-area-inset-bottom)); }
+.botao.fixo:disabled { opacity: 1; background: #cbd5e0; color: var(--texto); }
+.lista label.caixa { padding: 2px 0; }
+.lista label.caixa input { flex: none; }
+.topo-btn { white-space: nowrap; }
+.topo-btn.com-novos { background: #fff; color: var(--vermelho); font-weight: 700; }
+.texto-livre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#registros { scroll-margin-top: 80px; }
+.link.acao { font-size: .85rem; padding: 6px 14px 4px 0; }
+details.cartao[open] summary { margin-bottom: 8px; }
+.cartao.alerta { border-color: #f6ad55; background: #fffaf0; }
+.lista a.bloco { display: block; color: var(--texto); }
